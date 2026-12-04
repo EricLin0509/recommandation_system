@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+
+{% block title %}电影列表 - 电影推荐系统{% endblock %}
+
+{% block content %}
+<h1>电影列表</h1>
+
+<form class="filter-bar" method="get" action="{% url 'movies:list' %}">
+    <input type="text" name="q" value="{{ keyword }}" placeholder="按片名搜索">
+    <select name="genre">
+        <option value="">全部类别</option>
+        {% for genre in genres %}
+        <option value="{{ genre.id }}" {% if genre_id == genre.id|stringformat:"s" %}selected{% endif %}>{{ genre.name }}</option>
+        {% endfor %}
+    </select>
+    <button type="submit">搜索</button>
+    <span class="result-count">共 {{ total }} 部</span>
+</form>
+
+<table class="data-table">
+    <tr>
+        <th>片名</th>
+        <th>年份</th>
+        <th>类别</th>
+        <th>评分人数</th>
+        <th>平均评分</th>
+    </tr>
+    {% for movie in page %}
+    <tr>
+        <td><a href="{% url 'movies:detail' movie.movie_id %}">{{ movie.title }}</a></td>
+        <td>{{ movie.year|default:"-" }}</td>
+        <td>{{ movie.genre_text }}</td>
+        <td>{{ movie.rating_count }}</td>
+        <td>{{ movie.rating_avg|floatformat:2 }}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="5">没有符合条件的电影</td></tr>
+    {% endfor %}
+</table>
+
+<nav class="pagination">
+    {% if page.has_previous %}
+    <a href="{% querystring page=page.previous_page_number %}">上一页</a>
+    {% endif %}
+    <span>第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+    {% if page.has_next %}
+    <a href="{% querystring page=page.next_page_number %}">下一页</a>
+    {% endif %}
+</nav>
+{% endblock content %}

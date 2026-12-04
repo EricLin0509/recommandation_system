@@ -1,0 +1,61 @@
+{% extends 'base.html' %}
+
+{% block title %}首页 - 电影推荐系统{% endblock %}
+
+{% block content %}
+<div class="stat-bar">
+    <span>电影 <strong>{{ movie_total }}</strong> 部</span>
+    <span>评分 <strong>{{ rating_total }}</strong> 条</span>
+    <span>用户 <strong>{{ user_total }}</strong> 位</span>
+</div>
+
+<section class="section">
+    <h2>热门推荐</h2>
+    <div class="card-grid">
+        {% for movie in popular %}
+        <a class="movie-card" href="{% url 'movies:detail' movie.movie_id %}">
+            <div class="movie-title">{{ movie.title }}</div>
+            <div class="movie-meta">{{ movie.year|default:"年份未知" }} · {{ movie.genre_text }}</div>
+            <div class="movie-score">评分 {{ movie.rating_avg|floatformat:1 }} · {{ movie.rating_count }} 人</div>
+        </a>
+        {% empty %}
+        <p class="empty">暂无数据，请先执行导入命令</p>
+        {% endfor %}
+    </div>
+</section>
+
+<section class="section">
+    <h2>高分好评</h2>
+    <div class="card-grid">
+        {% for movie in top_rated %}
+        <a class="movie-card" href="{% url 'movies:detail' movie.movie_id %}">
+            <div class="movie-title">{{ movie.title }}</div>
+            <div class="movie-meta">{{ movie.year|default:"年份未知" }} · {{ movie.genre_text }}</div>
+            <div class="movie-score">评分 {{ movie.rating_avg|floatformat:1 }} · {{ movie.rating_count }} 人</div>
+        </a>
+        {% empty %}
+        <p class="empty">暂无数据，请先执行导入命令</p>
+        {% endfor %}
+    </div>
+</section>
+
+<section class="section">
+    <h2>最新评分</h2>
+    <table class="data-table">
+        <tr>
+            <th>用户</th>
+            <th>电影</th>
+            <th>评分</th>
+        </tr>
+        {% for rating in latest %}
+        <tr>
+            <td>{{ rating.user_id }}</td>
+            <td><a href="{% url 'movies:detail' rating.movie.movie_id %}">{{ rating.movie.title }}</a></td>
+            <td>{{ rating.rating }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="3">暂无评分记录</td></tr>
+        {% endfor %}
+    </table>
+</section>
+{% endblock content %}

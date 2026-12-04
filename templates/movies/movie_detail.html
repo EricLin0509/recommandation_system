@@ -1,0 +1,53 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ movie.title }} - 电影推荐系统{% endblock %}
+
+{% block content %}
+<div class="detail-head">
+    <h1>{{ movie.title }}</h1>
+    <p class="movie-meta">
+        {{ movie.year|default:"年份未知" }} · {{ movie.genre_text }} · MovieID {{ movie.movie_id }}
+    </p>
+</div>
+
+<div class="detail-grid">
+    <div class="detail-panel">
+        <h2>评分概览</h2>
+        <div class="score-big">{{ movie.rating_avg|floatformat:1 }}</div>
+        <p class="movie-meta">共 {{ total }} 人评分</p>
+    </div>
+    <div class="detail-panel">
+        <h2>评分分布</h2>
+        {% for bar in bars %}
+        <div class="bar-row">
+            <span class="bar-label">{{ bar.star }} 星</span>
+            <div class="bar-track"><div class="bar-fill" style="width: {{ bar.percent }}%"></div></div>
+            <span class="bar-value">{{ bar.count }}</span>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<section class="section">
+    <h2>最近评分</h2>
+    <table class="data-table">
+        <tr>
+            <th>用户</th>
+            <th>评分</th>
+        </tr>
+        {% for rating in recent %}
+        <tr>
+            <td>{{ rating.user_id }}</td>
+            <td>{{ rating.rating }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="2">暂无评分记录</td></tr>
+        {% endfor %}
+    </table>
+</section>
+
+<section class="section">
+    <h2>相关推荐</h2>
+    <p class="empty">协同过滤算法接入后在此展示同类别高分电影</p>
+</section>
+{% endblock content %}
