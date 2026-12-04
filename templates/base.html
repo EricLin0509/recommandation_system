@@ -1,0 +1,38 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}推荐系统{% endblock %}</title>
+    <link rel="stylesheet" href="{% static 'css/books.css' %}">
+    <script src="{% static 'js/books.js' %}"></script>
+</head>
+<body>
+<div class="page">
+    <header class="site-header">
+        <h3>图书推荐系统</h3>
+    </header>
+    <menu class="site-menu">
+        <a href="/authors/">作者列表</a>
+        <a href="/admin/">后台管理</a>
+        <button type="button" onclick="file_new()">New...</button>
+        <button type="button" onclick="file_open()">Open...</button>
+        <button type="button" onclick="file_save()">Save</button>
+    </menu>
+    <div class="content">
+        <h1>网页中的可变内容</h1>
+        {% block content %}
+        <p>这是主体内容可以被子模板重写</p>
+        {% endblock content %}
+    </div>
+    <footer class="site-footer">
+        <pre>
+脚部内容
+脚部内容
+脚部内容
+        </pre>
+    </footer>
+</div>
+</body>
+</html>

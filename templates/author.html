@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+
+{% block title %}作者列表{% endblock %}
+
+{% block content %}
+<table>
+    <tr>
+        <th>编号</th>
+        <th>姓名</th>
+        <th>邮箱</th>
+        <th>操作</th>
+    </tr>
+    {% for i in all_authors %}
+    <tr>
+        <td>{{ i.id }}</td>
+        <td>{{ i.name }}</td>
+        <td>{{ i.email }}</td>
+        <td>
+            <a href="javascript:alert('占位，修改功能待开发')">修改</a>
+            <a href="javascript:alert('占位，删除功能待开发')">删除</a>
+            <a href="javascript:alert('占位，查看详情功能待开发')">查看详情</a>
+        </td>
+    </tr>
+    {% empty %}
+    <tr>
+        <td colspan="4">暂无作者数据</td>
+    </tr>
+    {% endfor %}
+</table>
+{% endblock content %}

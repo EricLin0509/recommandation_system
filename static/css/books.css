@@ -1,0 +1,74 @@
+body {
+    margin: 0;
+    padding: 0;
+    font-family: "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #333;
+    background: #fff;
+}
+
+.page {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 16px 24px 40px;
+}
+
+.site-header {
+    border-bottom: 2px solid #2f6fb2;
+    padding-bottom: 8px;
+}
+
+.site-header h3 {
+    margin: 8px 0;
+    color: #2f6fb2;
+}
+
+.site-menu {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 0;
+    margin: 0;
+    border-bottom: 1px solid #ddd;
+}
+
+.site-menu a {
+    color: #2f6fb2;
+    text-decoration: none;
+}
+
+.site-menu a:hover {
+    text-decoration: underline;
+}
+
+.content h1 {
+    font-size: 18px;
+    font-weight: normal;
+    color: #666;
+    margin: 20px 0 12px;
+}
+
+table {
+    width: 75%;
+    margin: 0 auto;
+    border: 1px solid #ccc;
+    border-collapse: collapse;
+}
+
+th,
+td {
+    border: 1px solid #ccc;
+    padding: 8px 12px;
+    text-align: center;
+}
+
+th {
+    background: #f3f6fa;
+}
+
+.site-footer {
+    margin-top: 32px;
+    padding-top: 12px;
+    border-top: 1px solid #ddd;
+    color: #999;
+    font-size: 12px;
+}
