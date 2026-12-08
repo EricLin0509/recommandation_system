@@ -200,3 +200,34 @@
     font-size: 13px;
     padding: 12px 0;
 }
+
+.user-switch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 0 4px;
+    font-size: 13px;
+    color: #666;
+}
+
+.user-switch input {
+    width: 88px;
+    padding: 5px 8px;
+    border: 1px solid #d5d9e0;
+    border-radius: 4px;
+    font-size: 13px;
+}
+
+.user-switch button {
+    padding: 5px 14px;
+    border: 0;
+    border-radius: 4px;
+    background: #2b6cb0;
+    color: #fff;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.user-switch button:hover {
+    background: #22558a;
+}

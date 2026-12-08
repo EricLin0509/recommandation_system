@@ -5,6 +5,8 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 
+from movies import recommender
+
 YEAR_PATTERN = re.compile(r"\((\d{4})\)\s*$")
 RATING_BATCH = 1000
 MOVIE_BATCH = 2000
@@ -41,6 +43,7 @@ class Command(BaseCommand):
             self.load_ratings(ratings_path, options["ratings_limit"])
 
         self.refresh_movie_stats()
+        recommender.invalidate()
         self.stdout.write(self.style.SUCCESS("数据集导入完成"))
 
     def reset_tables(self):

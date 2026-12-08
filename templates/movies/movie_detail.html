@@ -48,6 +48,26 @@
 
 <section class="section">
     <h2>相关推荐</h2>
-    <p class="empty">协同过滤算法接入后在此展示同类别高分电影</p>
+    <p class="empty">
+        {% if similar_fallback %}
+        该片尚无协同过滤邻居，先展示同类目高分电影
+        {% else %}
+        与《{{ movie.title }}》共同被同一批用户高分评价的电影，按余弦相似度排序
+        {% endif %}
+    </p>
+    <div class="card-grid">
+        {% for item in similar %}
+        <a class="movie-card" href="{% url 'movies:detail' item.movie.movie_id %}">
+            <div class="movie-title">{{ item.movie.title }}</div>
+            <div class="movie-meta">{{ item.movie.year|default:"年份未知" }} · {{ item.movie.genre_text }}</div>
+            <div class="movie-score">
+                {% if similar_fallback %}评分{% else %}相似度 {{ item.score|floatformat:4 }}{% endif %}
+                · {{ item.movie.rating_count }} 人
+            </div>
+        </a>
+        {% empty %}
+        <p class="empty">暂无推荐</p>
+        {% endfor %}
+    </div>
 </section>
 {% endblock content %}

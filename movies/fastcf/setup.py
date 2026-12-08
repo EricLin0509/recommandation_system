@@ -1,3 +1,4 @@
+import numpy
 from setuptools import Extension, setup
 
 setup(
@@ -6,8 +7,16 @@ setup(
     ext_modules=[
         Extension(
             name="fastcf",
-            extra_compile_args=["-O3", "-std=c++17", "-Wall", "-Werror"],
+            include_dirs=[numpy.get_include()],
+            extra_compile_args=[
+                "-O3",
+                "-std=c++17",
+                "-Wall",
+                "-Werror",
+                "-fno-strict-aliasing",
+            ],
             sources=["main.cpp"],
+            language="c++",
         )
     ],
 )
