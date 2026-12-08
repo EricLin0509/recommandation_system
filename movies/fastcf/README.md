@@ -18,7 +18,7 @@ No numpy matmul, no sklearn, no third-party math library — every sparse operat
 - [6. The Final Similarity Formula](#6-the-final-similarity-formula)
 - [7. The Recommendation Score Formula](#7-the-recommendation-score-formula)
 - [8. Worked Example by Hand](#8-worked-example-by-hand)
-- [9. CSR: Why This Storage Layout](#9-csr-why-this-storage-layout)
+- [9. From COO to CSR: Why This Storage Layout](#9-from-coo-to-csr-why-this-storage-layout)
 - [10. Why We Must Transpose First](#10-why-we-must-transpose-first)
 - [11. Code Structure](#11-code-structure)
 - [12. Implementation Details](#12-implementation-details)
@@ -347,11 +347,88 @@ row 0: (j=1, 0.666093) (j=2, 0.360674)
 
 ---
 
-## 9. CSR: Why This Storage Layout
+## 9. From COO to CSR: Why This Storage Layout
 
 ml-1m has 6040 users × 3952 movies = **23.86 million cells**, but only **1 million non-zeros** (4.2%). A dense `float32` matrix would need 91 MB, more than 95% of it zeros — pure waste.
 
-CSR (Compressed Sparse Row) stores only the non-zeros.
+The first instinct with a sparse matrix is "store only the non-zeros". But "only the non-zeros" is merely the lower bound on memory; *how* you store them decides whether you can compute fast. Start with the most intuitive approach.
+
+### COO First: The Most Intuitive Sparse Layout
+
+COO (Coordinate Format) records one triple per non-zero: **(row, column, value)**.
+
+A single line of `ratings.dat` is naturally one triple:
+
+```
+user 1, movie 1193, 5.0   →   (row=0, col=1192, value=5.0)
+```
+
+Splitting all triples by column gives three arrays of equal length:
+
+```
+rows    = [0, 0, 0, 1, 2]
+cols    = [0, 2, 1, 0, 2]
+values  = [5.0, 4.0, 3.0, 2.0, 5.0]
+```
+
+All three have length `nnz = 5`. Read it as "the k-th non-zero sits at row `rows[k]`, column `cols[k]`, with value `values[k]`":
+
+```
+k=0 → (0, 0) = 5.0      k=3 → (2, 0) = 2.0
+k=1 → (0, 2) = 4.0      k=4 → (2, 2) = 5.0
+k=2 → (1, 1) = 3.0
+```
+
+Reconstructing the matrix:
+
+```
+        col0  col1  col2
+row0  [ 5.0    0    4.0 ]
+row1  [  0    3.0    0  ]
+row2  [ 2.0    0    5.0 ]
+```
+
+**This is exactly the format the Python entry `CSR_Build(rows, cols, values, n_users, n_movies)` receives** — the triples Django pulls from MySQL are COO as-is.
+
+#### Why COO Is Attractive
+
+1. **Insertion is O(1)**: a new rating is just one value appended to each of the three arrays
+2. **Best possible compression**: only `nnz` elements, zero extra indexing overhead
+
+For the 1 million ml-1m ratings, COO is three arrays of length 1 million: `int32 × 2 + float × 1 = 12 MB`. Against the 91 MB dense matrix, that is already a 7× saving.
+
+#### But COO Cannot Be Computed On
+
+**Problem one: "which elements are in row r" requires a full scan.**
+
+Elements of the same row are **not guaranteed to be contiguous** in `rows`. Finding every element of row 0 means walking from the beginning to the end:
+
+```
+for (k = 0; k < nnz; k++)
+    if (rows[k] == r) ...      // 1 million comparisons to pick out 53
+```
+
+`O(nnz)` per row. ItemCF needs this for every movie, so the total cost is `O(n_items × nnz)` = 3952 × 1 million ≈ **4 billion comparisons**. Not viable.
+
+**Problem two: poor memory locality.**
+
+For one row, the column indices and the values live in two arrays a million elements apart. Walking a row becomes dozens of cross-array random jumps, and the CPU prefetcher cannot help at all.
+
+### CSR: Turning "One Row" Into One Contiguous Range
+
+CSR (Compressed Sparse Row) also stores only the non-zeros, but it additionally guarantees that **the elements of a row are contiguous inside `col_idx` / `data_list`** — `row_ptr` records each row's start, so "walk a row" degenerates into "walk a contiguous stretch of memory".
+
+The price is that the import must know where rows switch, so `parse_csr` requires `rows` to be **monotonically non-decreasing**:
+
+```cpp
+while (curr_row < rows[k])      // a new row id appeared, fill row_ptr up to it
+{
+    curr_row++;
+    csr->row_ptr[curr_row] = k;     // row curr_row starts at the k-th non-zero
+}
+```
+
+This is also why `Rating.objects.order_by("user_id", ...)` on the Django side is not optional — the sort is what makes the COO satisfy that precondition.
 
 ### The Three Arrays
 
