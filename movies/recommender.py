@@ -9,6 +9,7 @@ do not belong in C:
     hundreds of milliseconds while scoring a single user costs well under one.
 """
 
+import logging
 import threading
 from collections import namedtuple
 
@@ -17,6 +18,8 @@ from django.db.models import Max
 
 from movies.fastcf import fastcf
 from movies.models import Movie, Rating
+
+logger = logging.getLogger(__name__)
 
 # Neighbour list size kept per item. 50 is the sweet spot reported in the
 # ItemCF literature: enough to keep niche matches, small enough to stay fast.
@@ -34,7 +37,12 @@ Recommendation = namedtuple("Recommendation", "movie score")
 
 # The model is read-only once built, therefore it can be shared between
 # threads without a lock; only the build itself needs one.
-Model = namedtuple("Model", "row_ptr col_idx data_list n_users n_items n_nonzero")
+#
+# `sim` is the C-side capsule holding the whole similarity matrix. The three
+# numpy arrays are read-only views over the very same memory, so keeping them
+# costs nothing; they are used for row queries such as similar_movies().
+# The matrix dimension is not stored: len(row_ptr) - 1 already equals it.
+Model = namedtuple("Model", "sim row_ptr col_idx data_list")
 
 _lock = threading.Lock()
 _model = None
@@ -85,12 +93,10 @@ def build_model():
     if n_users == 0 or n_items == 0:
         with _lock:
             _model = Model(
+                None,
                 np.zeros(1, dtype=np.int32),
                 np.zeros(0, dtype=np.int32),
                 np.zeros(0, dtype=np.float32),
-                0,
-                0,
-                0,
             )
         return _model
 
@@ -98,15 +104,24 @@ def build_model():
     built = fastcf.ItemCF_Build(rows, cols, values, n_users, n_items, TOP_K, MIN_SIM)
 
     model = Model(
+        built["sim"],
         built["row_ptr"],
         built["col_idx"],
         built["data_list"],
-        n_users,
-        n_items,
-        built["n_nonzero"],
     )
     with _lock:
         _model = model
+
+    # The dimension metadata only exists in a FASTCF_DEBUG build, so the log
+    # line is the one place that consumes it
+    if fastcf.DEBUG:
+        logger.info(
+            "fastcf debug build: %d x %d similarity matrix, %d non-zero entries",
+            built["n_rows"],
+            built["n_cols"],
+            built["n_nonzero"],
+        )
+
     return model
 
 
@@ -140,7 +155,7 @@ def recommend_for_user(user_id, top_n=10):
     expected to fall back to a popularity or genre-based list.
     """
     model = get_model()
-    if model.n_items == 0 or top_n <= 0:
+    if model.sim is None or top_n <= 0:
         return []
 
     rated = list(
@@ -153,9 +168,7 @@ def recommend_for_user(user_id, top_n=10):
     values = np.asarray([float(rating) for _, rating in rated], dtype=np.float32)
 
     pairs = fastcf.ItemCF_Recommend(
-        model.row_ptr,
-        model.col_idx,
-        model.data_list,
+        model.sim,
         items,
         values,
         top_n,
@@ -178,8 +191,13 @@ def similar_movies(movie_id, top_n=10):
     involved, the neighbours come straight out of row `movie_id - 1`.
     """
     model = get_model()
+    if model.sim is None:
+        return []
+
+    # row_ptr holds one offset per row plus the final sentinel
+    n_items = len(model.row_ptr) - 1
     index = movie_id - 1
-    if index < 0 or index >= model.n_items or top_n <= 0:
+    if index < 0 or index >= n_items or top_n <= 0:
         return []
 
     start = int(model.row_ptr[index])

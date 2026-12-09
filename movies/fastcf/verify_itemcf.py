@@ -133,9 +133,15 @@ for trial in range(200):
     model = fastcf.ItemCF_Build(rows_a, cols_a, vals_a, n_users, n_items, top_k, min_sim)
     ref = reference_similarity(rows, cols, n_users, n_items, top_k, min_sim)
 
-    assert model["n_rows"] == n_items and model["n_cols"] == n_items
-
     rp, ci, dv = model["row_ptr"], model["col_idx"], model["data_list"]
+
+    # row_ptr always holds n_items + 1 offsets. The explicit dimensions are
+    # a FASTCF_DEBUG extra, so they are only asserted when present.
+    assert len(rp) - 1 == n_items
+    if fastcf.DEBUG:
+        assert model["n_rows"] == n_items and model["n_cols"] == n_items
+        assert model["n_nonzero"] == len(ci) == len(dv)
+
     sim_ref = {}
     for a in range(n_items):
         got = [(float(dv[p]), int(ci[p])) for p in range(int(rp[a]), int(rp[a + 1]))]
@@ -162,7 +168,7 @@ for trial in range(200):
         offset = float(rng.choice([3.0, 2.5, 3.5]))
 
         got = fastcf.ItemCF_Recommend(
-            rp, ci, dv,
+            model["sim"],
             np.array(user_items, dtype=np.int32),
             np.array(user_vals, dtype=np.float32),
             top_n, offset,

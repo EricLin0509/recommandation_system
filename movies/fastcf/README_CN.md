@@ -568,8 +568,10 @@ main.cpp
 ├── parse_compressed_csr     COO → 压缩 CSR（含 row_ids）
 ├── to_numpy_i32             vector<int32_t> → numpy 数组
 ├── to_numpy_f32             vector<float>   → numpy 数组
-├── require_i32 / require_f32   缓冲区类型校验
-├── check_csr_arrays         CSR 不变式校验（供推荐入口使用）
+├── require_type             缓冲区类型校验
+├── validate_csr             CSR 不变式校验（供推荐入口使用）
+├── csr_capsule              CSR → PyCapsule，交给 Python 保管
+├── csr_vector_view          CSR 向量 → 零拷贝只读 numpy 视图（持有胶囊）
 ├── csr_transpose            三遍扫描转置
 ├── itemcf_similarity        共现计数 + 余弦归一化 + top_k 截断
 ├── itemcf_recommend         单用户打分 + TopN 截断
@@ -813,8 +815,8 @@ out->col_idx[pos] = in->row_ids.empty() ? u : in->row_ids[u];
 | `csr_transpose` | 三遍扫描转置 |
 | `itemcf_similarity` | 相似度计算 |
 | `itemcf_recommend` | 单用户打分与 TopN 截断 |
-| `ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0)` | Python 入口，一次调用完成 COO → CSR → 转置 → 相似度，返回 `{n_rows, n_cols, n_nonzero, row_ptr, col_idx, data_list}` |
-| `ItemCF_Recommend(row_ptr, col_idx, data_list, rated_items, rated_values, top_n=10, offset=3.0)` | Python 入口，返回 `[(item_id, score), ...]` |
+| `ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0)` | Python 入口，一次调用完成 COO → CSR → 转置 → 相似度，返回 `{sim, row_ptr, col_idx, data_list}`，三个数组是胶囊所持有内存的只读视图；`FASTCF_DEBUG` 构建额外返回 `n_rows`、`n_cols`、`n_nonzero` |
+| `ItemCF_Recommend(sim, rated_items, rated_values, top_n=10, offset=3.0)` | Python 入口，第一个参数直接收 `ItemCF_Build` 返回的胶囊，返回 `[(item_id, score), ...]` |
 | `movies/recommender.py` | DB → CSR → 相似度 → 推荐 的桥接与进程内缓存 |
 | 首页"为你推荐" / 详情页"相关推荐" | 冷启动时回落高分/同类目热门 |
 
@@ -826,12 +828,14 @@ model = fastcf.ItemCF_Build(rows, cols, values, n_users, n_items, top_k=50)
 
 # 在线：每次请求只传这个用户自己的评分
 recs = fastcf.ItemCF_Recommend(
-    model["row_ptr"], model["col_idx"], model["data_list"],
+    model["sim"],
     user_items, user_values, top_n=10, offset=3.0,
 )
 ```
 
-`ItemCF_Build` 的输出是三个 numpy 数组，Python 侧可以直接持有；`ItemCF_Recommend` 只需要这三个数组加上一个用户的几十条评分，**不需要把整个交互矩阵搬过边界**。这是把模型留在 Python、把计算压进 C 的关键。
+`ItemCF_Build` 把整个相似度矩阵留在 C 堆上，用一个 `PyCapsule` 交给 Python 保管；同时返回三个 numpy 数组，它们是**同一块内存的只读视图**（`PyArray_SetBaseObject` 让数组持有胶囊），所以既零拷贝、又不会在胶囊释放后变成悬垂指针。`ItemCF_Recommend` 只需要胶囊加一个用户的几十条评分，**连三个数组都不用传**。
+
+这正是"把模型留在 C、把请求压到最小"的做法：ml-1m 的相似度矩阵有 18.5 万条边，走一次 capsule 指针传递，比跨边界搬三个 numpy 数组更省。
 
 两次调用都在 `Py_BEGIN_ALLOW_THREADS` 里跑，Django 的多线程不会被 358 ms 的相似度计算卡住。
 
@@ -847,10 +851,27 @@ recs = fastcf.ItemCF_Recommend(
 
 ```bash
 cd movies/fastcf
+
+# 发布版
 python3 setup.py build_ext --inplace
+
+# 调试版：保留 CSR 不变式检查、暴露维度元数据、-Og 便于 gdb 单步
+FASTCF_DEBUG=1 python3 setup.py build_ext --inplace --force
 ```
 
-当前编译参数：`-O3 -std=c++17 -Wall -Werror -fno-strict-aliasing`，头文件路径由 `numpy.get_include()` 提供
+`setup.py` 读取环境变量 `FASTCF_DEBUG` 走条件编译，两种构建导出同一套 API：
+
+| 构建 | 宏 | 优化参数 | `validate_csr` | `ItemCF_Build` 返回键 | `fastcf.DEBUG` |
+|---|---|---|---|---|---|
+| 发布 | — | `-O3 -Werror` | 空实现，`return true` | 4 个 | `False` |
+| 调试 | `FASTCF_DEBUG=1` | `-Og -g3` | 全量校验 | 7 个 | `True` |
+
+两个设计要点：
+
+- **Python 没有预处理器**，所以 `PyInit_fastcf` 把模式写进模块常量 `fastcf.DEBUG`，`recommender.py` 靠它在运行时分支（只多打一行矩阵规模日志），而不是靠 import 失败来区分。
+- **切模式必须加 `--force`**：setuptools 按源文件时间戳判断是否需要重编，只改环境变量不碰源码时它不会重建，`--force` 才能拿到真正对应的 `.so`。
+
+发布版编译参数：`-O3 -Werror -std=c++17 -Wall -fno-strict-aliasing`，头文件路径由 `numpy.get_include()` 提供
 
 后续可加：`-fopenmp`（相似度外层按电影并行）、`-march=native`（启用 AVX2/FMA 自动向量化）
 

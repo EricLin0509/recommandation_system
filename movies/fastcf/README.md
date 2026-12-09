@@ -568,8 +568,10 @@ main.cpp
 ├── parse_compressed_csr     COO → compressed CSR (with row_ids)
 ├── to_numpy_i32             vector<int32_t> → numpy array
 ├── to_numpy_f32             vector<float>   → numpy array
-├── require_i32 / require_f32   buffer type checks
-├── check_csr_arrays         CSR invariant checks (used by the recommend entry)
+├── require_type             buffer type checks
+├── validate_csr             CSR invariant checks (used by the recommend entry)
+├── csr_capsule              CSR → PyCapsule, handed to Python for safekeeping
+├── csr_vector_view          CSR vector → zero-copy read-only numpy view (holds the capsule)
 ├── csr_transpose            three-pass transposition
 ├── itemcf_similarity        co-occurrence counting + cosine normalisation + top_k truncation
 ├── itemcf_recommend         per-user scoring + TopN truncation
@@ -813,8 +815,8 @@ The current implementation **does not perform this mapping** (marked `row_ids is
 | `csr_transpose` | Three-pass transposition |
 | `itemcf_similarity` | Similarity computation |
 | `itemcf_recommend` | Per-user scoring and TopN truncation |
-| `ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0)` | Python entry, one call for COO → CSR → transpose → similarity; returns `{n_rows, n_cols, n_nonzero, row_ptr, col_idx, data_list}` |
-| `ItemCF_Recommend(row_ptr, col_idx, data_list, rated_items, rated_values, top_n=10, offset=3.0)` | Python entry, returns `[(item_id, score), ...]` |
+| `ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0)` | Python entry, one call for COO → CSR → transpose → similarity; returns `{sim, row_ptr, col_idx, data_list}`, where the three arrays are read-only views of the memory owned by the capsule; a `FASTCF_DEBUG` build also returns `n_rows`, `n_cols` and `n_nonzero` |
+| `ItemCF_Recommend(sim, rated_items, rated_values, top_n=10, offset=3.0)` | Python entry, takes the capsule returned by `ItemCF_Build` as its first argument; returns `[(item_id, score), ...]` |
 | `movies/recommender.py` | DB → CSR → similarity → recommendation bridge with an in-process cache |
 | Home page "Recommended for you" / detail page "Related movies" | Fall back to top-rated or same-genre popular on cold start |
 
@@ -826,12 +828,14 @@ model = fastcf.ItemCF_Build(rows, cols, values, n_users, n_items, top_k=50)
 
 # online: each request sends only this user's own ratings
 recs = fastcf.ItemCF_Recommend(
-    model["row_ptr"], model["col_idx"], model["data_list"],
+    model["sim"],
     user_items, user_values, top_n=10, offset=3.0,
 )
 ```
 
-`ItemCF_Build` returns three numpy arrays that Python can hold directly; `ItemCF_Recommend` needs those three arrays plus a few dozen ratings from one user, **without moving the whole interaction matrix across the boundary**. That is the key to keeping the model on the Python side while pushing the computation into C.
+`ItemCF_Build` keeps the whole similarity matrix on the C heap and hands Python a `PyCapsule` to hold on to. It also returns three numpy arrays that are **read-only views of that same memory**: `PyArray_SetBaseObject` makes each array own a reference to the capsule, so the transfer is zero-copy and the arrays can never dangle once the capsule would be freed. `ItemCF_Recommend` then needs only the capsule plus a user's few dozen ratings — **it does not even take the three arrays**.
+
+This is what "keep the model in C, shrink the request" means: the ml-1m similarity matrix has 185k edges, and passing a single capsule pointer across the boundary beats shipping three numpy arrays.
 
 Both calls run inside `Py_BEGIN_ALLOW_THREADS`, so Django's threads are not blocked by the 358 ms similarity computation.
 
@@ -847,10 +851,28 @@ Both calls run inside `Py_BEGIN_ALLOW_THREADS`, so Django's threads are not bloc
 
 ```bash
 cd movies/fastcf
+
+# release
 python3 setup.py build_ext --inplace
+
+# debug: keeps the CSR invariant checks, exposes the dimension metadata,
+# and uses -Og so gdb can step through the code
+FASTCF_DEBUG=1 python3 setup.py build_ext --inplace --force
 ```
 
-Current flags: `-O3 -std=c++17 -Wall -Werror -fno-strict-aliasing`, with the include path supplied by `numpy.get_include()`
+`setup.py` reads the `FASTCF_DEBUG` environment variable and switches the build, and both builds export the same API:
+
+| Build | Macro | Flags | `validate_csr` | Keys from `ItemCF_Build` | `fastcf.DEBUG` |
+|---|---|---|---|---|---|
+| Release | — | `-O3 -Werror` | empty stub, `return true` | 4 | `False` |
+| Debug | `FASTCF_DEBUG=1` | `-Og -g3` | full validation | 7 | `True` |
+
+Two things worth noting:
+
+- **Python has no preprocessor**, so `PyInit_fastcf` publishes the mode as the module constant `fastcf.DEBUG`. `recommender.py` branches on it at runtime (it only adds one log line about the matrix size) instead of trying to detect the mode by making the import fail.
+- **Switching modes requires `--force`**: setuptools decides whether to rebuild from source timestamps, so flipping only the environment variable without touching any source leaves the old `.so` in place. `--force` is what actually produces the matching binary.
+
+Release flags: `-O3 -Werror -std=c++17 -Wall -fno-strict-aliasing`, with the include path supplied by `numpy.get_include()`
 
 Possible additions later: `-fopenmp` (parallelise the similarity outer loop over movies), `-march=native` (enable AVX2/FMA auto-vectorisation)
 

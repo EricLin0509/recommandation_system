@@ -177,6 +177,7 @@ static void parse_csr(
 
 /* Wrap a vector into a fresh numpy array. A copy is unavoidable here because
    the vector owns its storage and numpy needs to own the returned buffer */
+__maybe_unused
 static PyObject *to_numpy_i32(const vector<int32_t> &v)
 {
     npy_intp dims[1] = {(npy_intp)v.size()};
@@ -188,6 +189,7 @@ static PyObject *to_numpy_i32(const vector<int32_t> &v)
     return arr;
 }
 
+__maybe_unused
 static PyObject *to_numpy_f32(const vector<float> &v)
 {
     npy_intp dims[1] = {(npy_intp)v.size()};
@@ -210,34 +212,35 @@ static bool require_type(const Py_buffer &b, const char *name, const char *type)
     return true;
 }
 
-/* Validate the structural invariants of a CSR handed over from Python:
-   row_ptr must be monotone, start at 0 and end at the number of entries */
-static bool check_csr_arrays(const Py_buffer &rp, const Py_buffer &ci, int32_t &n_rows, int32_t &n_nnz)
+#ifdef FASTCF_DEBUG
+/* Validate the structural invariants of a CSR that already lives in C memory.
+   A model can only be reached through the capsule produced by ItemCF_Build,
+   so the layout should always be consistent; the check stays because a bad
+   capsule must not turn into an out-of-bounds read inside itemcf_recommend */
+static bool validate_csr(const CSR &m)
 {
-    if (rp.len % (Py_ssize_t)sizeof(int32_t) != 0 || ci.len % (Py_ssize_t)sizeof(int32_t) != 0)
+    if ((int32_t)m.row_ptr.size() != m.n_rows + 1 ||
+        (int32_t)m.col_idx.size() != m.n_nonzero ||
+        (int32_t)m.data_list.size() != m.n_nonzero)
     {
-        PyErr_SetString(PyExc_ValueError, "array length is not a multiple of 4 bytes");
+        PyErr_SetString(PyExc_ValueError,
+                        "CSR vector lengths disagree with its dimensions");
         return false;
     }
-    if (rp.len < (Py_ssize_t)sizeof(int32_t))
+    if (m.row_ptr.empty())
     {
         PyErr_SetString(PyExc_ValueError, "row_ptr must hold at least one element");
         return false;
     }
-
-    n_rows = (int32_t)(rp.len / (Py_ssize_t)sizeof(int32_t)) - 1;
-    n_nnz = (int32_t)(ci.len / (Py_ssize_t)sizeof(int32_t));
-
-    const int32_t *ptr = (const int32_t *)rp.buf;
-    if (ptr[0] != 0 || ptr[n_rows] != n_nnz)
+    if (m.row_ptr[0] != 0 || m.row_ptr[m.n_rows] != m.n_nonzero)
     {
         PyErr_Format(PyExc_ValueError, "row_ptr[0]=%d row_ptr[last]=%d, expected 0 and %d",
-                     ptr[0], ptr[n_rows], n_nnz);
+                     m.row_ptr[0], m.row_ptr[m.n_rows], m.n_nonzero);
         return false;
     }
-    for (int32_t r = 1; r <= n_rows; ++r)
+    for (int32_t r = 1; r <= m.n_rows; ++r)
     {
-        if (ptr[r] < ptr[r - 1])
+        if (m.row_ptr[r] < m.row_ptr[r - 1])
         {
             PyErr_Format(PyExc_ValueError, "row_ptr must be non-decreasing, violated at %d", r);
             return false;
@@ -245,6 +248,16 @@ static bool check_csr_arrays(const Py_buffer &rp, const Py_buffer &ci, int32_t &
     }
     return true;
 }
+#else
+/* Release build trusts the capsule: it can only come from ItemCF_Build, and
+   that entry point already validates every input it receives. The full check
+   walks row_ptr once per call, which is pure overhead on a structure that
+   nothing outside this file can forge */
+static inline bool validate_csr(const CSR &)
+{
+    return true;
+}
+#endif
 
 // Transpose a CSR matrix in place-free fashion: out becomes the transposed
 // view of in, so out->n_rows == in->n_cols and out->n_cols == in->n_rows.
@@ -290,6 +303,46 @@ static void csr_transpose(CSR *out, const CSR *in)
             out->data_list[pos] = in->data_list[p];
         }
     }
+}
+
+/* The three output arrays are handed to Python without copying. The CSR
+   itself is moved to the heap and wrapped in a capsule: every numpy array
+   keeps a reference to that capsule as its base object, so the storage
+   lives exactly as long as at least one of the arrays does. */
+static conste char kCSRCapsuleName[] = "fastcf.CSR";
+
+static PyObject *csr_capsule(CSR *csr)
+{
+    return PyCapsule_New(csr, kCSRCapsuleName, [](PyObject *cap) {
+        delete static_cast<CSR *>(PyCapsule_GetPointer(cap, kCSRCapsuleName));
+    });
+}
+
+/* Borrow one CSR vector as a read-only numpy array. `base` is the capsule
+   owning the CSR: numpy holds a reference to it, which keeps the vectors
+   alive for as long as any returned array is reachable. No copy is made,
+   because the similarity matrix of ml-1m holds millions of entries */
+static PyObject *csr_vector_view(int typenum, size_t count, void *data, PyObject *base)
+{
+    npy_intp dims[1] = {(npy_intp)count};
+    PyObject *arr = PyArray_SimpleNewFromData(1, dims, typenum, data);
+    if (arr == nullptr)
+        return nullptr;
+
+    /* SetBaseObject steals the reference, so hand it a fresh one: the caller
+       keeps its own reference to the capsule */
+    Py_INCREF(base);
+    if (PyArray_SetBaseObject((PyArrayObject *)arr, base) < 0)
+    {
+        Py_DECREF(base);
+        Py_DECREF(arr);
+        return nullptr;
+    }
+
+    /* The model is cached and shared between threads, so expose it read-only:
+       one stray assignment from Python would corrupt every later request */
+    PyArray_CLEARFLAGS((PyArrayObject *)arr, NPY_ARRAY_WRITEABLE);
+    return arr;
 }
 
 // ItemCF similarity: turn the user-item interaction matrix into a sparse
@@ -514,7 +567,8 @@ static void itemcf_recommend(vector<std::pair<float, int32_t>> &out,
 // Python entry: build the item-item similarity model from COO triples.
 //
 //   ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0)
-//       -> {"row_ptr", "col_idx", "data_list", "n_rows", "n_cols", "n_nonzero"}
+//       -> {"sim", "row_ptr", "col_idx", "data_list"}
+//          plus {"n_rows", "n_cols", "n_nonzero"} when built with FASTCF_DEBUG
 //
 // rows/cols/values must be C-contiguous int32/int32/float32 numpy arrays and
 // rows must be non-decreasing (sort the triples by user id beforehand).
@@ -584,37 +638,63 @@ static PyObject *ItemCF_Build(PyObject *self, PyObject *args)
        other Django threads keep serving while this runs */
     CSR user_items{};
     CSR item_users{};
-    CSR sim{};
+    CSR *sim = new CSR;
 
     Py_BEGIN_ALLOW_THREADS
     parse_csr(&user_items, (int32_t)n, n_users, n_items, rows, cols, values);
     csr_transpose(&item_users, &user_items);
-    itemcf_similarity(&sim, &user_items, &item_users, top_k, min_sim);
+    itemcf_similarity(sim, &user_items, &item_users, top_k, min_sim);
     Py_END_ALLOW_THREADS
 
-    PyObject *row_ptr = to_numpy_i32(sim.row_ptr);
-    PyObject *col_idx = to_numpy_i32(sim.col_idx);
-    PyObject *data_list = to_numpy_f32(sim.data_list);
+    PyObject *capsule_sim = csr_capsule(sim);
+    if (capsule_sim == nullptr)
+    {
+        delete sim;
+        return NULL;
+    }
+
+    /* Views borrow the vectors owned by the capsule, so exposing them costs
+       nothing. They serve row-oriented queries such as "neighbours of movie
+       X"; ItemCF_Recommend takes the capsule itself and never looks at these */
+    PyObject *row_ptr = csr_vector_view(NPY_INT32, sim->row_ptr.size(),
+                                        (void *)sim->row_ptr.data(), capsule_sim);
+    PyObject *col_idx = csr_vector_view(NPY_INT32, sim->col_idx.size(),
+                                        (void *)sim->col_idx.data(), capsule_sim);
+    PyObject *data_list = csr_vector_view(NPY_FLOAT32, sim->data_list.size(),
+                                          (void *)sim->data_list.data(), capsule_sim);
     if (row_ptr == nullptr || col_idx == nullptr || data_list == nullptr)
     {
         Py_XDECREF(row_ptr);
         Py_XDECREF(col_idx);
         Py_XDECREF(data_list);
+        Py_DECREF(capsule_sim);
         return NULL;
     }
 
-    return Py_BuildValue("{s:i,s:i,s:i,s:N,s:N,s:N}",
-                         "n_rows", sim.n_rows,
-                         "n_cols", sim.n_cols,
-                         "n_nonzero", sim.n_nonzero,
+    /* The three views are part of the contract: similar_movies() walks them
+       to answer "neighbours of movie X". Only the dimension metadata is
+       optional, because len(row_ptr) - 1 already recovers n_rows */
+#ifdef FASTCF_DEBUG
+    return Py_BuildValue("{s:N,s:N,s:N,s:N,s:i,s:i,s:i}",
+                         "sim", capsule_sim,
+                         "row_ptr", row_ptr,
+                         "col_idx", col_idx,
+                         "data_list", data_list,
+                         "n_rows", sim->n_rows,
+                         "n_cols", sim->n_cols,
+                         "n_nonzero", sim->n_nonzero);
+#else
+    return Py_BuildValue("{s:N,s:N,s:N,s:N}",
+                         "sim", capsule_sim,
                          "row_ptr", row_ptr,
                          "col_idx", col_idx,
                          "data_list", data_list);
+#endif
 }
 
 // Python entry: recommend for a single user.
 //
-//   ItemCF_Recommend(sim_row_ptr, sim_col_idx, sim_data,
+//   ItemCF_Recommend(sim,
 //                    rated_items, rated_values, top_n, offset=3.0)
 //       -> [(item_id, score), ...]  ordered from best to worst
 //
@@ -623,38 +703,35 @@ static PyObject *ItemCF_Build(PyObject *self, PyObject *args)
 // side and the per-request payload is a few hundred numbers.
 static PyObject *ItemCF_Recommend(PyObject *self, PyObject *args)
 {
-    PyObject *rp_obj, *ci_obj, *dv_obj, *items_obj, *values_obj;
+    PyObject *sim_obj, *items_obj, *values_obj;
     int top_n = 10;
     float offset = 3.0f;
 
-    if (!PyArg_ParseTuple(args, "OOOOO|if", &rp_obj, &ci_obj, &dv_obj, &items_obj, &values_obj,
+    if (!PyArg_ParseTuple(args, "OOO|if", &sim_obj, &items_obj, &values_obj,
                           &top_n, &offset))
         return NULL;
 
-    BufferGuard guard;
-    if (!guard.acquire(rp_obj) || !guard.acquire(ci_obj) || !guard.acquire(dv_obj) ||
-        !guard.acquire(items_obj) || !guard.acquire(values_obj))
-        return NULL;
-
-    if (!require_type(guard.bufs[0], "sim_row_ptr", "i") ||
-        !require_type(guard.bufs[1], "sim_col_idx", "i") ||
-        !require_type(guard.bufs[2], "sim_data", "f") ||
-        !require_type(guard.bufs[3], "rated_items", "i") ||
-        !require_type(guard.bufs[4], "rated_values", "f"))
-        return NULL;
-
-    int32_t n_rows = 0, n_nnz = 0;
-    if (!check_csr_arrays(guard.bufs[0], guard.bufs[1], n_rows, n_nnz))
-        return NULL;
-
-    if (guard.bufs[2].len / (Py_ssize_t)sizeof(float) != (Py_ssize_t)n_nnz)
+    CSR *sim = static_cast<CSR *>(PyCapsule_GetPointer(sim_obj, kCSRCapsuleName));
+    if (sim == nullptr)
     {
-        PyErr_SetString(PyExc_ValueError, "sim_data length must equal len(sim_col_idx)");
+        PyErr_SetString(PyExc_TypeError,
+                        "sim must be the capsule returned by ItemCF_Build");
         return NULL;
     }
 
-    Py_ssize_t n_rated = guard.bufs[3].len / (Py_ssize_t)sizeof(int32_t);
-    if (guard.bufs[4].len / (Py_ssize_t)sizeof(float) != n_rated)
+    if (!validate_csr(*sim))
+        return NULL;
+
+    BufferGuard guard;
+    if (!guard.acquire(items_obj) || !guard.acquire(values_obj))
+        return NULL;
+
+    if (!require_type(guard.bufs[0], "rated_items", "i") ||
+        !require_type(guard.bufs[1], "rated_values", "f"))
+        return NULL;
+
+    Py_ssize_t n_rated = guard.bufs[0].len / (Py_ssize_t)sizeof(int32_t);
+    if (guard.bufs[1].len / (Py_ssize_t)sizeof(float) != n_rated)
     {
         PyErr_SetString(PyExc_ValueError, "rated_items and rated_values length mismatch");
         return NULL;
@@ -665,27 +742,14 @@ static PyObject *ItemCF_Recommend(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    /* Rebuild a lightweight CSR view over the arrays owned by Python. The
-       vectors below copy, which is cheap for an item-item model of this size */
-    CSR sim{};
-    sim.n_rows = n_rows;
-    sim.n_cols = n_rows;
-    sim.n_nonzero = n_nnz;
-    {
-        const int32_t *ptr = (const int32_t *)guard.bufs[0].buf;
-        const int32_t *idx = (const int32_t *)guard.bufs[1].buf;
-        const float *dat = (const float *)guard.bufs[2].buf;
-        sim.row_ptr.assign(ptr, ptr + n_rows + 1);
-        sim.col_idx.assign(idx, idx + n_nnz);
-        sim.data_list.assign(dat, dat + n_nnz);
-    }
+    const int32_t *items = (const int32_t *)guard.bufs[0].buf;
+    const float *values = (const float *)guard.bufs[1].buf;
 
-    const int32_t *items = (const int32_t *)guard.bufs[3].buf;
-    const float *values = (const float *)guard.bufs[4].buf;
-
+    /* The capsule is referenced by the argument tuple, so the model cannot be
+       freed while this call runs; no copy of the similarity matrix is needed */
     vector<std::pair<float, int32_t>> result;
     Py_BEGIN_ALLOW_THREADS
-    itemcf_recommend(result, &sim, items, values, (int32_t)n_rated, top_n, offset);
+    itemcf_recommend(result, sim, items, values, (int32_t)n_rated, top_n, offset);
     Py_END_ALLOW_THREADS
 
     PyObject *list = PyList_New((Py_ssize_t)result.size());
@@ -706,10 +770,13 @@ static PyObject *ItemCF_Recommend(PyObject *self, PyObject *args)
 
 static PyMethodDef FastCFMethods[] = {
     {"ItemCF_Build", ItemCF_Build, METH_VARARGS,
-     "ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0) -> dict"},
+     "ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0) -> dict\n"
+     "Returns {'sim', 'row_ptr', 'col_idx', 'data_list'}; the arrays are\n"
+     "read-only views backed by the capsule. A FASTCF_DEBUG build also\n"
+     "returns n_rows, n_cols and n_nonzero."},
     {"ItemCF_Recommend", ItemCF_Recommend, METH_VARARGS,
-     "ItemCF_Recommend(sim_row_ptr, sim_col_idx, sim_data, rated_items, rated_values, "
-     "top_n, offset=3.0) -> [(item_id, score), ...]"},
+     "ItemCF_Recommend(sim, rated_items, rated_values, top_n, offset=3.0) "
+     "-> [(item_id, score), ...]"},
     {NULL, NULL, 0, NULL}
 };
 
@@ -731,6 +798,23 @@ PyMODINIT_FUNC PyInit_fastcf(void)
     import_array();
     if (PyErr_Occurred())
     {
+        Py_DECREF(m);
+        return nullptr;
+    }
+
+    /* Python has no preprocessor, so publish the compile mode as a module
+       constant: recommender.py reads fastcf.DEBUG to decide whether the
+       extra dimension metadata it logs is available */
+    PyObject *debug_flag = PyBool_FromLong(
+#ifdef FASTCF_DEBUG
+        1
+#else
+        0
+#endif
+    );
+    if (debug_flag == nullptr || PyModule_AddObject(m, "DEBUG", debug_flag) < 0)
+    {
+        Py_XDECREF(debug_flag);
         Py_DECREF(m);
         return nullptr;
     }
