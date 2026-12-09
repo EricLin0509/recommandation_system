@@ -34,7 +34,7 @@ setup(
             define_macros=macros,
             extra_compile_args=extra_compile_args
             + ["-std=c++17", "-Wall", "-fno-strict-aliasing"],
-            sources=["main.cpp"],
+            sources=["main.cpp", "python_thread.cpp"],
             language="c++",
         )
     ],

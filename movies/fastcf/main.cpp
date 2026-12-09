@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "python_thread.hpp"
+
 #ifndef __maybe_unused
 #define __maybe_unused [[maybe_unused]]
 #endif
@@ -658,11 +660,21 @@ static PyObject *ItemCF_Build(PyObject *self, PyObject *args)
     if (capsule_sim == nullptr)
         return NULL;
 
-    Py_BEGIN_ALLOW_THREADS
-    parse_csr(&user_items, (int32_t)n, n_users, n_items, rows, cols, values);
-    csr_transpose(&item_users, &user_items);
-    itemcf_similarity(sim, &user_items, &item_users, top_k, min_sim);
-    Py_END_ALLOW_THREADS
+    try {
+        fastcf::PythonThread thread;
+        parse_csr(&user_items, (int32_t)n, n_users, n_items, rows, cols, values);
+        csr_transpose(&item_users, &user_items);
+        itemcf_similarity(sim, &user_items, &item_users, top_k, min_sim);
+    }
+    catch (const std::bad_alloc &) {
+        Py_DECREF(capsule_sim);
+        return PyErr_NoMemory();
+    }
+    catch (const std::exception &e) {
+        Py_DECREF(capsule_sim);
+        PyErr_SetString(PyExc_RuntimeError, e.what());
+        return NULL;
+    }
 
     /* Views borrow the vectors owned by the capsule, so exposing them costs
        nothing. They serve row-oriented queries such as "neighbours of movie
@@ -759,9 +771,18 @@ static PyObject *ItemCF_Recommend(PyObject *self, PyObject *args)
     /* The capsule is referenced by the argument tuple, so the model cannot be
        freed while this call runs; no copy of the similarity matrix is needed */
     vector<std::pair<float, int32_t>> result;
-    Py_BEGIN_ALLOW_THREADS
-    itemcf_recommend(result, sim, items, values, (int32_t)n_rated, top_n, offset);
-    Py_END_ALLOW_THREADS
+
+    try {
+        fastcf::PythonThread thread;
+        itemcf_recommend(result, sim, items, values, (int32_t)n_rated, top_n, offset);
+    }
+    catch (const std::bad_alloc &) {
+        return PyErr_NoMemory();
+    }
+    catch (const std::exception &e) {
+        PyErr_SetString(PyExc_RuntimeError, e.what());
+        return NULL;
+    }
 
     PyObject *list = PyList_New((Py_ssize_t)result.size());
     if (list == nullptr)
