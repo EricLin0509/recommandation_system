@@ -9,5 +9,3 @@ function file_open() {
 function file_save() {
     alert("占位：保存功能待开发");
 }
-
-alert("欢迎在Django中使用JavaScript!");
