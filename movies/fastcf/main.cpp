@@ -309,7 +309,7 @@ static void csr_transpose(CSR *out, const CSR *in)
    itself is moved to the heap and wrapped in a capsule: every numpy array
    keeps a reference to that capsule as its base object, so the storage
    lives exactly as long as at least one of the arrays does. */
-static conste char kCSRCapsuleName[] = "fastcf.CSR";
+static const char kCSRCapsuleName[] = "fastcf.CSR";
 
 static PyObject *csr_capsule(CSR *csr)
 {
