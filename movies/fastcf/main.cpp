@@ -175,42 +175,6 @@ static void parse_csr(
     }
 }
 
-static PyObject *to_pylist(const vector<int32_t> &v)
-{
-    PyObject *list = PyList_New((Py_ssize_t)v.size());
-    if (list == nullptr)
-        return nullptr;
-    for (Py_ssize_t i = 0; i < (Py_ssize_t)v.size(); ++i)
-    {
-        PyObject *item = PyLong_FromLong(v[(size_t)i]);
-        if (item == nullptr)
-        {
-            Py_DECREF(list);
-            return nullptr;
-        }
-        PyList_SET_ITEM(list, i, item);
-    }
-    return list;
-}
-
-static PyObject *to_pylist(const vector<float> &v)
-{
-    PyObject *list = PyList_New((Py_ssize_t)v.size());
-    if (list == nullptr)
-        return nullptr;
-    for (Py_ssize_t i = 0; i < (Py_ssize_t)v.size(); ++i)
-    {
-        PyObject *item = PyFloat_FromDouble((double)v[(size_t)i]);
-        if (item == nullptr)
-        {
-            Py_DECREF(list);
-            return nullptr;
-        }
-        PyList_SET_ITEM(list, i, item);
-    }
-    return list;
-}
-
 /* Wrap a vector into a fresh numpy array. A copy is unavoidable here because
    the vector owns its storage and numpy needs to own the returned buffer */
 static PyObject *to_numpy_i32(const vector<int32_t> &v)
@@ -235,23 +199,12 @@ static PyObject *to_numpy_f32(const vector<float> &v)
     return arr;
 }
 
-/* Require a C-contiguous int32 buffer, otherwise raise TypeError */
-static bool require_i32(const Py_buffer &b, const char *name)
+/* Require a C-contiguous specified type buffer, otherwise raise TypeError */
+static bool require_type(const Py_buffer &b, const char *name, const char *type)
 {
-    if (b.format == nullptr || b.itemsize != 4 || strncmp(b.format, "i", 1) != 0)
+    if (b.format == nullptr || b.itemsize != 4 || strncmp(b.format, type, 1) != 0)
     {
-        PyErr_Format(PyExc_TypeError, "%s must be a C-contiguous int32 array", name);
-        return false;
-    }
-    return true;
-}
-
-/* Require a C-contiguous float32 buffer, otherwise raise TypeError */
-static bool require_f32(const Py_buffer &b, const char *name)
-{
-    if (b.format == nullptr || b.itemsize != 4 || strncmp(b.format, "f", 1) != 0)
-    {
-        PyErr_Format(PyExc_TypeError, "%s must be a C-contiguous float32 array", name);
+        PyErr_Format(PyExc_TypeError, "%s must be a C-contiguous %s array", name, type);
         return false;
     }
     return true;
@@ -291,100 +244,6 @@ static bool check_csr_arrays(const Py_buffer &rp, const Py_buffer &ci, int32_t &
         }
     }
     return true;
-}
-
-static PyObject *CSR_Build(PyObject *self, PyObject *args)
-{
-    PyObject *rows_obj, *cols_obj, *values_obj;
-    int n_users, n_movies;
-
-    if (!PyArg_ParseTuple(args, "OOOii", &rows_obj, &cols_obj, &values_obj, &n_users, &n_movies))
-        return NULL;
-
-    if (n_users <= 0 || n_movies <= 0)
-    {
-        PyErr_SetString(PyExc_ValueError, "n_users and n_movies must be positive");
-        return NULL;
-    }
-
-    /* Get buffer from rows_obj, cols_obj and values_obj */
-    BufferGuard guard;
-    if (!guard.acquire(rows_obj) || !guard.acquire(cols_obj) || !guard.acquire(values_obj))
-        return NULL;
-
-    /* Require C-contiguous int32/int32/float32 buffers (itemsize 4 each) */
-    if (!guard.bufs[0].format || !guard.bufs[1].format || !guard.bufs[2].format ||
-        guard.bufs[0].itemsize != 4 || guard.bufs[1].itemsize != 4 || guard.bufs[2].itemsize != 4 ||
-        strncmp(guard.bufs[0].format, "i", 1) != 0 ||
-        strncmp(guard.bufs[1].format, "i", 1) != 0 ||
-        strncmp(guard.bufs[2].format, "f", 1) != 0)
-    {
-        PyErr_SetString(PyExc_TypeError, "expect (int32, int32, float32) arrays");
-        return NULL;
-    }
-
-    Py_ssize_t n = guard.bufs[0].len / (Py_ssize_t)sizeof(int32_t);
-
-    /* All three arrays must have the same length */
-    if (guard.bufs[1].len / (Py_ssize_t)sizeof(int32_t) != n ||
-        guard.bufs[2].len / (Py_ssize_t)sizeof(float) != n)
-    {
-        PyErr_SetString(PyExc_ValueError, "array lengths mismatch");
-        return NULL;
-    }
-
-    if (n > INT32_MAX)
-    {
-        PyErr_SetString(PyExc_ValueError, "too many records");
-        return NULL;
-    }
-
-    /* Get the data from the buffer */
-    int32_t *rows = (int32_t *)guard.bufs[0].buf;
-    int32_t *cols = (int32_t *)guard.bufs[1].buf;
-    float *values = (float *)guard.bufs[2].buf;
-
-    /* Validate bounds and the non-decreasing row order both layouts rely on */
-    for (Py_ssize_t k = 0; k < n; k++)
-    {
-        if (rows[k] < 0 || rows[k] >= n_users || cols[k] < 0 || cols[k] >= n_movies)
-        {
-            PyErr_Format(PyExc_ValueError,
-                         "index out of range at %zd: (%d, %d), bounds (%d, %d)",
-                         k, rows[k], cols[k], n_users, n_movies);
-            return NULL;
-        }
-        if (k > 0 && rows[k] < rows[k - 1])
-        {
-            PyErr_Format(PyExc_ValueError,
-                         "rows must be non-decreasing, violated at %zd: %d after %d",
-                         k, rows[k], rows[k - 1]);
-            return NULL;
-        }
-    }
-
-    /* Build the standard layout (empty rows are kept as zero-length rows) */
-    CSR csr{};
-    parse_csr(&csr, (int32_t)n, n_users, n_movies, rows, cols, values);
-
-    PyObject *row_ptr = to_pylist(csr.row_ptr);
-    PyObject *col_idx = to_pylist(csr.col_idx);
-    PyObject *data_list = to_pylist(csr.data_list);
-    if (row_ptr == nullptr || col_idx == nullptr || data_list == nullptr)
-    {
-        Py_XDECREF(row_ptr);
-        Py_XDECREF(col_idx);
-        Py_XDECREF(data_list);
-        return NULL;
-    }
-
-    return Py_BuildValue("{s:i,s:i,s:i,s:N,s:N,s:N}",
-                         "n_rows", csr.n_rows,
-                         "n_cols", csr.n_cols,
-                         "n_nonzero", csr.n_nonzero,
-                         "row_ptr", row_ptr,
-                         "col_idx", col_idx,
-                         "data_list", data_list);
 }
 
 // Transpose a CSR matrix in place-free fashion: out becomes the transposed
@@ -679,9 +538,9 @@ static PyObject *ItemCF_Build(PyObject *self, PyObject *args)
     if (!guard.acquire(rows_obj) || !guard.acquire(cols_obj) || !guard.acquire(values_obj))
         return NULL;
 
-    if (!require_i32(guard.bufs[0], "rows") ||
-        !require_i32(guard.bufs[1], "cols") ||
-        !require_f32(guard.bufs[2], "values"))
+    if (!require_type(guard.bufs[0], "rows", "i") ||
+        !require_type(guard.bufs[1], "cols", "i") ||
+        !require_type(guard.bufs[2], "values", "f"))
         return NULL;
 
     Py_ssize_t n = guard.bufs[0].len / (Py_ssize_t)sizeof(int32_t);
@@ -777,11 +636,11 @@ static PyObject *ItemCF_Recommend(PyObject *self, PyObject *args)
         !guard.acquire(items_obj) || !guard.acquire(values_obj))
         return NULL;
 
-    if (!require_i32(guard.bufs[0], "sim_row_ptr") ||
-        !require_i32(guard.bufs[1], "sim_col_idx") ||
-        !require_f32(guard.bufs[2], "sim_data") ||
-        !require_i32(guard.bufs[3], "rated_items") ||
-        !require_f32(guard.bufs[4], "rated_values"))
+    if (!require_type(guard.bufs[0], "sim_row_ptr", "i") ||
+        !require_type(guard.bufs[1], "sim_col_idx", "i") ||
+        !require_type(guard.bufs[2], "sim_data", "f") ||
+        !require_type(guard.bufs[3], "rated_items", "i") ||
+        !require_type(guard.bufs[4], "rated_values", "f"))
         return NULL;
 
     int32_t n_rows = 0, n_nnz = 0;
@@ -846,8 +705,6 @@ static PyObject *ItemCF_Recommend(PyObject *self, PyObject *args)
 }
 
 static PyMethodDef FastCFMethods[] = {
-    {"CSR_Build", CSR_Build, METH_VARARGS,
-     "CSR_Build(rows, cols, values, n_users, n_movies) -> dict"},
     {"ItemCF_Build", ItemCF_Build, METH_VARARGS,
      "ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0) -> dict"},
     {"ItemCF_Recommend", ItemCF_Recommend, METH_VARARGS,

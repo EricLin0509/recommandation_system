@@ -388,7 +388,7 @@ row1  [  0    3.0    0  ]
 row2  [ 2.0    0    5.0 ]
 ```
 
-**This is exactly the format the Python entry `CSR_Build(rows, cols, values, n_users, n_movies)` receives** — the triples Django pulls from MySQL are COO as-is.
+**This is exactly the format the Python entry `ItemCF_Build(rows, cols, values, n_users, n_items, top_k)` receives** — the triples Django pulls from MySQL are COO as-is.
 
 #### Why COO Is Attractive
 
@@ -566,10 +566,15 @@ main.cpp
 ├── BufferGuard              RAII guard that releases Py_buffer on error paths
 ├── parse_csr                COO → standard CSR
 ├── parse_compressed_csr     COO → compressed CSR (with row_ids)
-├── to_pylist                two overloads: vector<int32_t> / vector<float>
-├── CSR_Build                Python entry, returns a standard CSR dict
+├── to_numpy_i32             vector<int32_t> → numpy array
+├── to_numpy_f32             vector<float>   → numpy array
+├── require_i32 / require_f32   buffer type checks
+├── check_csr_arrays         CSR invariant checks (used by the recommend entry)
 ├── csr_transpose            three-pass transposition
-└── itemcf_similarity        co-occurrence counting + cosine normalisation + top_k truncation
+├── itemcf_similarity        co-occurrence counting + cosine normalisation + top_k truncation
+├── itemcf_recommend         per-user scoring + TopN truncation
+├── ItemCF_Build             Python entry: build the model
+└── ItemCF_Recommend         Python entry: produce recommendations
 ```
 
 ### How itemcf_similarity Maps to the Formula
@@ -763,7 +768,7 @@ if (rows == nullptr || cols == nullptr || values == nullptr)
     return;
 ```
 
-An empty numpy array has `.data()` equal to `nullptr`, so `CSR_Build` with 0 records returns immediately and `row_ptr` ends up empty. A 4×5 all-zero matrix should have `row_ptr = [0,0,0,0,0]`.
+An empty numpy array has `.data()` equal to `nullptr`, which makes `parse_csr` return immediately on 0 records and leaves `row_ptr` empty. A 4×5 all-zero matrix should have `row_ptr = [0,0,0,0,0]`.
 
 ```cpp
 // ✓ right: reject null pointers only when there is data
@@ -779,7 +784,7 @@ Use `PyBUF_C_CONTIGUOUS | PyBUF_FORMAT` instead.
 
 ### 5. ml-1m Ids Are 1-Based
 
-In `ratings.dat` users are `1..6040` and movies are `1..3952`. They must be decremented before feeding `CSR_Build`, otherwise the bounds check rejects them.
+In `ratings.dat` users are `1..6040` and movies are `1..3952`. They must be decremented before feeding `ItemCF_Build`, otherwise the bounds check rejects them.
 
 ### 6. Compressed CSR Transposition Needs the row_ids Mapping
 
@@ -808,7 +813,6 @@ The current implementation **does not perform this mapping** (marked `row_ids is
 | `csr_transpose` | Three-pass transposition |
 | `itemcf_similarity` | Similarity computation |
 | `itemcf_recommend` | Per-user scoring and TopN truncation |
-| `CSR_Build(rows, cols, values, n_users, n_movies)` | Python entry, returns a standard CSR dict (lists) |
 | `ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0)` | Python entry, one call for COO → CSR → transpose → similarity; returns `{n_rows, n_cols, n_nonzero, row_ptr, col_idx, data_list}` |
 | `ItemCF_Recommend(row_ptr, col_idx, data_list, rated_items, rated_values, top_n=10, offset=3.0)` | Python entry, returns `[(item_id, score), ...]` |
 | `movies/recommender.py` | DB → CSR → similarity → recommendation bridge with an in-process cache |
@@ -835,7 +839,9 @@ Both calls run inside `Py_BEGIN_ALLOW_THREADS`, so Django's threads are not bloc
 
 | Function | Description |
 |---|---|
-| `CSR_BuildCompressed` | Expose the compressed CSR and `row_ids` for comparing the two layouts |
+| `ItemCF_Build(..., layout="compressed")` | Expose the compressed CSR and `row_ids` for comparing the two layouts |
+
+> `parse_compressed_csr` is already implemented and cross-checked; it simply is not exposed as a Python entry yet. With the current design, a keyword argument on `ItemCF_Build` is cheaper than growing a whole `CSR_Build*` family.
 
 ### Building
 

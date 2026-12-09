@@ -388,7 +388,7 @@ k=2 → (1, 1) = 3.0
 行2  [  2.0    0    5.0 ]
 ```
 
-**这正是 Python 入口 `CSR_Build(rows, cols, values, n_users, n_movies)` 收到的格式**——Django 从 MySQL 取出的三元组，原样就是 COO。
+**这正是 Python 入口 `ItemCF_Build(rows, cols, values, n_users, n_items, top_k)` 收到的格式**——Django 从 MySQL 取出的三元组，原样就是 COO。
 
 #### COO 的优点
 
@@ -566,10 +566,15 @@ main.cpp
 ├── BufferGuard              RAII 守卫，保证错误路径释放 Py_buffer
 ├── parse_csr                COO → 标准 CSR
 ├── parse_compressed_csr     COO → 压缩 CSR（含 row_ids）
-├── to_pylist                两个重载：vector<int32_t> / vector<float>
-├── CSR_Build                Python 入口，返回标准 CSR 字典
+├── to_numpy_i32             vector<int32_t> → numpy 数组
+├── to_numpy_f32             vector<float>   → numpy 数组
+├── require_i32 / require_f32   缓冲区类型校验
+├── check_csr_arrays         CSR 不变式校验（供推荐入口使用）
 ├── csr_transpose            三遍扫描转置
-└── itemcf_similarity        共现计数 + 余弦归一化 + top_k 截断
+├── itemcf_similarity        共现计数 + 余弦归一化 + top_k 截断
+├── itemcf_recommend         单用户打分 + TopN 截断
+├── ItemCF_Build             Python 入口：建模型
+└── ItemCF_Recommend         Python 入口：出推荐
 ```
 
 ### itemcf_similarity 与公式的对应
@@ -763,7 +768,7 @@ if (rows == nullptr || cols == nullptr || values == nullptr)
     return;
 ```
 
-空 numpy 数组的 `.data()` 就是 `nullptr`，会导致 `CSR_Build` 传入 0 条数据时直接返回、`row_ptr` 是空数组。一个 4×5 的全零矩阵本该有 `row_ptr = [0,0,0,0,0]`。
+空 numpy 数组的 `.data()` 就是 `nullptr`，会让 `parse_csr` 在 0 条记录时直接返回、`row_ptr` 是空数组。一个 4×5 的全零矩阵本该有 `row_ptr = [0,0,0,0,0]`。
 
 ```cpp
 // ✓ 正确：只在"有数据"时才拒绝空指针
@@ -779,7 +784,7 @@ if (n_coo > 0 && (rows == nullptr || cols == nullptr || values == nullptr))
 
 ### 5. ml-1m 的 ID 是 1-based
 
-`ratings.dat` 里 user 是 `1..6040`、movie 是 `1..3952`。喂给 `CSR_Build` 前必须 `- 1`，否则被边界校验拦下。
+`ratings.dat` 里 user 是 `1..6040`、movie 是 `1..3952`。喂给 `ItemCF_Build` 前必须 `- 1`，否则被边界校验拦下。
 
 ### 6. 压缩 CSR 转置需要 row_ids 映射
 
@@ -808,7 +813,6 @@ out->col_idx[pos] = in->row_ids.empty() ? u : in->row_ids[u];
 | `csr_transpose` | 三遍扫描转置 |
 | `itemcf_similarity` | 相似度计算 |
 | `itemcf_recommend` | 单用户打分与 TopN 截断 |
-| `CSR_Build(rows, cols, values, n_users, n_movies)` | Python 入口，返回标准 CSR 字典（列表形式） |
 | `ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0)` | Python 入口，一次调用完成 COO → CSR → 转置 → 相似度，返回 `{n_rows, n_cols, n_nonzero, row_ptr, col_idx, data_list}` |
 | `ItemCF_Recommend(row_ptr, col_idx, data_list, rated_items, rated_values, top_n=10, offset=3.0)` | Python 入口，返回 `[(item_id, score), ...]` |
 | `movies/recommender.py` | DB → CSR → 相似度 → 推荐 的桥接与进程内缓存 |
@@ -835,7 +839,9 @@ recs = fastcf.ItemCF_Recommend(
 
 | 函数 | 说明 |
 |---|---|
-| `CSR_BuildCompressed` | 暴露压缩 CSR 与 `row_ids`，用于两种布局对比 |
+| `ItemCF_Build(..., layout="compressed")` | 暴露压缩 CSR 与 `row_ids`，用于两种布局对比 |
+
+> `parse_compressed_csr` 已经实现并通过对拍，只是还没暴露成 Python 入口；按目前的设计倾向，用 `ItemCF_Build` 的一个关键字参数切换布局，比再开一个 `CSR_Build*` 系列更省接口。
 
 ### 编译
 
