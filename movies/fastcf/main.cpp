@@ -206,7 +206,8 @@ static bool require_type(const Py_buffer &b, const char *name, const char *type)
 {
     if (b.format == nullptr || b.itemsize != 4 || strncmp(b.format, type, 1) != 0)
     {
-        PyErr_Format(PyExc_TypeError, "%s must be a C-contiguous %s array", name, type);
+        PyErr_Format(PyExc_TypeError, "%s must be a C-contiguous %s array, but got %s array",
+            name, type, b.format ? b.format : "NULL");
         return false;
     }
     return true;
@@ -311,11 +312,24 @@ static void csr_transpose(CSR *out, const CSR *in)
    lives exactly as long as at least one of the arrays does. */
 static const char kCSRCapsuleName[] = "fastcf.CSR";
 
-static PyObject *csr_capsule(CSR *csr)
+static PyObject *make_csr_capsule(CSR **out)
 {
-    return PyCapsule_New(csr, kCSRCapsuleName, [](PyObject *cap) {
+    if (out == nullptr) return nullptr;
+    *out = nullptr;
+
+    CSR *csr = new CSR;
+    PyObject *cap = PyCapsule_New(csr, kCSRCapsuleName, [](PyObject *cap) {
         delete static_cast<CSR *>(PyCapsule_GetPointer(cap, kCSRCapsuleName));
     });
+
+    if (cap == nullptr)
+    {
+        delete csr;
+        return nullptr;
+    }
+
+    *out = csr;
+    return cap;
 }
 
 /* Borrow one CSR vector as a read-only numpy array. `base` is the capsule
@@ -638,20 +652,17 @@ static PyObject *ItemCF_Build(PyObject *self, PyObject *args)
        other Django threads keep serving while this runs */
     CSR user_items{};
     CSR item_users{};
-    CSR *sim = new CSR;
+
+    CSR *sim = nullptr;
+    PyObject *capsule_sim = make_csr_capsule(&sim);
+    if (capsule_sim == nullptr)
+        return NULL;
 
     Py_BEGIN_ALLOW_THREADS
     parse_csr(&user_items, (int32_t)n, n_users, n_items, rows, cols, values);
     csr_transpose(&item_users, &user_items);
     itemcf_similarity(sim, &user_items, &item_users, top_k, min_sim);
     Py_END_ALLOW_THREADS
-
-    PyObject *capsule_sim = csr_capsule(sim);
-    if (capsule_sim == nullptr)
-    {
-        delete sim;
-        return NULL;
-    }
 
     /* Views borrow the vectors owned by the capsule, so exposing them costs
        nothing. They serve row-oriented queries such as "neighbours of movie
