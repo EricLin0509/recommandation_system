@@ -24,6 +24,13 @@
         <button type="button" onclick="file_save()">Save</button>
     </menu>
     <div class="content">
+        {% if messages %}
+        <div class="messages">
+            {% for message in messages %}
+            <div class="message message-{{ message.tags|default:'info' }}">{{ message }}</div>
+            {% endfor %}
+        </div>
+        {% endif %}
         {% block content %}
         <p>这是主体内容可以被子模板重写</p>
         {% endblock content %}

@@ -13,8 +13,13 @@
 <div class="detail-grid">
     <div class="detail-panel">
         <h2>评分概览</h2>
-        <div class="score-big">{{ movie.rating_avg|floatformat:1 }}</div>
+        <div class="score-big">{{ score_avg|floatformat:1 }}</div>
         <p class="movie-meta">共 {{ total }} 人评分</p>
+        {% if review_total %}
+        <p class="meta-note">
+            数据集 {{ dataset_total }} 人 + 本站 {{ review_total }} 条评价，同一用户以本站评价为准
+        </p>
+        {% endif %}
     </div>
     <div class="detail-panel">
         <h2>评分分布</h2>
@@ -29,19 +34,72 @@
 </div>
 
 <section class="section">
-    <h2>最近评分</h2>
+    <h2>我的评价</h2>
+    <form class="review-form" method="post" action="{% url 'movies:rate' movie.movie_id %}">
+        {% csrf_token %}
+        <p class="movie-meta">
+            以数据集用户 {{ review_user_id }} 的身份评价；提交后会重建协同过滤模型，首页的推荐随之改变
+        </p>
+        {{ form.non_field_errors }}
+        <div class="form-row">
+            <span class="form-label">{{ form.rating.label }}</span>
+            <span class="star-choices">{{ form.rating }}</span>
+            <span class="form-error">{{ form.rating.errors|join:"、" }}</span>
+        </div>
+        <div class="form-row form-row-block">
+            <label class="form-label" for="{{ form.comment.id_for_label }}">{{ form.comment.label }}</label>
+            {{ form.comment }}
+            <span class="form-error">{{ form.comment.errors|join:"、" }}</span>
+        </div>
+        <div class="form-actions">
+            <button type="submit">{% if my_review %}更新评价{% else %}提交评价{% endif %}</button>
+            {% if my_review %}
+            <span class="movie-meta">你已给过 {{ my_review.rating }} 星，再次提交会覆盖上一次</span>
+            {% endif %}
+        </div>
+    </form>
+</section>
+
+<section class="section">
+    <h2>用户评价</h2>
     <table class="data-table">
         <tr>
             <th>用户</th>
             <th>评分</th>
+            <th>短评</th>
+            <th>时间</th>
         </tr>
-        {% for rating in recent %}
+        {% for review in reviews %}
         <tr>
-            <td>{{ rating.user_id }}</td>
-            <td>{{ rating.rating }}</td>
+            <td>{{ review.user_id }}</td>
+            <td>{{ review.rating }} 星</td>
+            <td>{{ review.comment|default:"—" }}</td>
+            <td>{{ review.created_at|date:"Y-m-d H:i" }}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="2">暂无评分记录</td></tr>
+        <tr><td colspan="4">还没有人评价这部电影</td></tr>
+        {% endfor %}
+    </table>
+</section>
+
+<section class="section">
+    <h2>最新动态</h2>
+    <table class="data-table">
+        <tr>
+            <th>用户</th>
+            <th>评分</th>
+            <th>来源</th>
+            <th>时间</th>
+        </tr>
+        {% for item in recent %}
+        <tr>
+            <td>{{ item.user_id }}</td>
+            <td>{{ item.rating }}</td>
+            <td>{{ item.source }}</td>
+            <td>{{ item.when }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4">暂无评分记录</td></tr>
         {% endfor %}
     </table>
 </section>

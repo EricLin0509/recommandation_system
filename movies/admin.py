@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from movies.models import Genre, MlUser, Movie, Rating
+from movies.models import Genre, MlUser, Movie, Rating, Review
 
 
 @admin.register(Genre)
@@ -30,3 +30,12 @@ class RatingAdmin(admin.ModelAdmin):
     list_filter = ("rating",)
     search_fields = ("user_id", "movie__title")
     raw_id_fields = ("movie",)
+
+
+@admin.register(Review)
+class ReviewAdmin(admin.ModelAdmin):
+    list_display = ("id", "user_id", "movie", "rating", "created_at")
+    list_filter = ("rating", "created_at")
+    search_fields = ("user_id", "movie__title", "comment")
+    raw_id_fields = ("movie",)
+    ordering = ("-created_at",)

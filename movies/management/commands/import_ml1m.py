@@ -48,6 +48,9 @@ class Command(BaseCommand):
 
     def reset_tables(self):
         with connection.cursor() as cursor:
+            # 先删评价：movies_review 对 movies_movie 有外键，裸 SQL 不会走
+            # ORM 的级联，留着它会让下面的 DELETE FROM movies_movie 报外键冲突。
+            cursor.execute("DELETE FROM movies_review")
             cursor.execute("DELETE FROM movies_rating")
             cursor.execute("DELETE FROM movies_movie_genres")
             cursor.execute("DELETE FROM movies_movie")

@@ -163,6 +163,13 @@
     line-height: 1.1;
 }
 
+.meta-note {
+    font-size: 11px;
+    color: #8a939e;
+    line-height: 1.5;
+    margin: 6px 0 0;
+}
+
 .bar-row {
     display: flex;
     align-items: center;
@@ -229,5 +236,112 @@
 }
 
 .user-switch button:hover {
+    background: #22558a;
+}
+
+.messages {
+    margin-bottom: 16px;
+}
+
+.message {
+    padding: 10px 14px;
+    margin-bottom: 8px;
+    border-radius: 4px;
+    font-size: 13px;
+    border: 1px solid #dbe3ec;
+    background: #f3f6fa;
+    color: #445;
+}
+
+.message-success {
+    border-color: #b7dfc0;
+    background: #eef8f0;
+    color: #256b36;
+}
+
+.message-error {
+    border-color: #e8c2c2;
+    background: #fdf1f1;
+    color: #a33;
+}
+
+.review-form {
+    border: 1px solid #e0e5ec;
+    border-radius: 4px;
+    padding: 14px 16px;
+    background: #fff;
+}
+
+.form-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+    font-size: 13px;
+    color: #555;
+}
+
+.form-row-block {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+}
+
+.form-label {
+    min-width: 56px;
+    color: #666;
+}
+
+.star-choices {
+    display: inline-flex;
+}
+
+.star-choices > div {
+    display: inline-flex;
+    gap: 16px;
+}
+
+.star-choices > div > div {
+    cursor: pointer;
+}
+
+.star-choices input {
+    margin-right: 4px;
+    cursor: pointer;
+}
+
+.review-form textarea {
+    width: 100%;
+    max-width: 520px;
+    padding: 8px 10px;
+    border: 1px solid #ccd4de;
+    border-radius: 4px;
+    font-size: 13px;
+    font-family: inherit;
+    resize: vertical;
+}
+
+.form-error {
+    color: #b33;
+    font-size: 12px;
+}
+
+.form-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.form-actions button {
+    padding: 7px 18px;
+    border: 0;
+    border-radius: 4px;
+    background: #2b6cb0;
+    color: #fff;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.form-actions button:hover {
     background: #22558a;
 }

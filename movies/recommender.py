@@ -17,7 +17,7 @@ import numpy as np
 from django.db.models import Max
 
 from movies.fastcf import fastcf
-from movies.models import Movie, Rating
+from movies.models import Movie, Rating, Review
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ _lock = threading.Lock()
 _model = None
 
 
-def _load_triples():
+def _load_triples(n_items):
     """Read every rating as three flat arrays, ordered by user then movie.
 
     The kernel requires non-decreasing user indices, and `ratings.dat` order
@@ -66,10 +66,73 @@ def _load_triples():
         rows.append(user_id - 1)
         cols.append(movie_id - 1)
         values.append(float(rating))
+    return _apply_reviews(
+        np.asarray(rows, dtype=np.int32),
+        np.asarray(cols, dtype=np.int32),
+        np.asarray(values, dtype=np.float32),
+        n_items,
+    )
+
+
+def _review_triples():
+    """The visitor submitted reviews, as flat arrays.
+
+    This table is small (one row per user/movie pair typed on the site), so
+    plain lists and a plain ORDER BY are enough; no chunked iterator needed.
+    """
+    rows = []
+    cols = []
+    values = []
+    qs = Review.objects.order_by("user_id", "movie_id").values_list(
+        "user_id", "movie_id", "rating"
+    )
+    for user_id, movie_id, rating in qs.iterator():
+        rows.append(user_id - 1)
+        cols.append(movie_id - 1)
+        values.append(float(rating))
     return (
         np.asarray(rows, dtype=np.int32),
         np.asarray(cols, dtype=np.int32),
         np.asarray(values, dtype=np.float32),
+    )
+
+
+def _apply_reviews(rows, cols, values, n_items):
+    """Overlay reviews on the dataset triples, review wins on a shared cell.
+
+    The dataset triples arrive already sorted by (user, movie), so their
+    flattened key is monotonic and `searchsorted` can locate an override in
+    log time instead of building a million-entry dict. Reviews that have no
+    dataset counterpart are few, so appending them and re-sorting once is
+    cheaper than interleaving during the scan.
+    """
+    r_rows, r_cols, r_values = _review_triples()
+    if len(r_rows) == 0:
+        return rows, cols, values
+
+    stride = np.int64(n_items) + 1
+    key = rows.astype(np.int64) * stride + cols
+    r_key = r_rows.astype(np.int64) * stride + r_cols
+
+    pos = np.searchsorted(key, r_key)
+    hit = pos < len(key)
+    hit[hit] = key[pos[hit]] == r_key[hit]
+
+    values = values.copy()
+    values[pos[hit]] = r_values[hit]
+
+    fresh = ~hit
+    if fresh.any():
+        rows = np.concatenate((rows, r_rows[fresh]))
+        cols = np.concatenate((cols, r_cols[fresh]))
+        values = np.concatenate((values, r_values[fresh]))
+        order = np.argsort(rows.astype(np.int64) * stride + cols, kind="stable")
+        rows, cols, values = rows[order], cols[order], values[order]
+
+    return (
+        np.ascontiguousarray(rows, dtype=np.int32),
+        np.ascontiguousarray(cols, dtype=np.int32),
+        np.ascontiguousarray(values, dtype=np.float32),
     )
 
 
@@ -78,11 +141,15 @@ def _id_bounds():
 
     Movie ids are sparse (ml-1m stops at 3952 while holding 3883 movies), so
     the dimension has to follow the maximum id, not the row count, otherwise
-    the highest few ids would fall outside the matrix.
+    the highest few ids would fall outside the matrix. Reviews are folded in
+    for the same reason: a review on the newest id must not push that id
+    outside the matrix.
     """
     max_user = Rating.objects.aggregate(m=Max("user_id"))["m"] or 0
     max_movie = Movie.objects.aggregate(m=Max("movie_id"))["m"] or 0
-    return int(max_user), int(max_movie)
+    review_user = Review.objects.aggregate(m=Max("user_id"))["m"] or 0
+    review_movie = Review.objects.aggregate(m=Max("movie_id"))["m"] or 0
+    return int(max(max_user, review_user)), int(max(max_movie, review_movie))
 
 
 def build_model():
@@ -100,7 +167,7 @@ def build_model():
             )
         return _model
 
-    rows, cols, values = _load_triples()
+    rows, cols, values = _load_triples(n_items)
     built = fastcf.ItemCF_Build(rows, cols, values, n_users, n_items, TOP_K, MIN_SIM)
 
     model = Model(
@@ -158,14 +225,9 @@ def recommend_for_user(user_id, top_n=10):
     if model.sim is None or top_n <= 0:
         return []
 
-    rated = list(
-        Rating.objects.filter(user_id=user_id).values_list("movie_id", "rating")
-    )
-    if not rated:
+    items, values = _user_vector(user_id)
+    if items is None:
         return []
-
-    items = np.asarray([movie_id - 1 for movie_id, _ in rated], dtype=np.int32)
-    values = np.asarray([float(rating) for _, rating in rated], dtype=np.float32)
 
     pairs = fastcf.ItemCF_Recommend(
         model.sim,
@@ -182,6 +244,31 @@ def recommend_for_user(user_id, top_n=10):
         for index, score in pairs
         if index + 1 in lookup
     ]
+
+
+def _user_vector(user_id):
+    """The user profile the kernel scores against, review overrides rating.
+
+    Keeping this in sync with `_apply_reviews` is what makes the rating form
+    actually move the recommendations: a movie the visitor just rated here is
+    both part of their taste vector and excluded from the candidate list.
+    Without the override a review would only change the item-item matrix while
+    leaving the user's own vector untouched, which looks like a no-op.
+    """
+    rated = {}
+    qs = Rating.objects.filter(user_id=user_id).values_list("movie_id", "rating")
+    for movie_id, rating in qs.iterator():
+        rated[movie_id - 1] = float(rating)
+    qs = Review.objects.filter(user_id=user_id).values_list("movie_id", "rating")
+    for movie_id, rating in qs.iterator():
+        rated[movie_id - 1] = float(rating)
+
+    if not rated:
+        return None, None
+    return (
+        np.fromiter(rated.keys(), dtype=np.int32, count=len(rated)),
+        np.fromiter(rated.values(), dtype=np.float32, count=len(rated)),
+    )
 
 
 def similar_movies(movie_id, top_n=10):

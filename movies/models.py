@@ -113,3 +113,29 @@ class Rating(models.Model):
 
     def __str__(self):
         return "用户 %s -> 电影 %s : %s 分" % (self.user_id, self.movie_id, self.rating)
+
+
+class Review(models.Model):
+    """站点用户主动提交的评价，与导入的 Rating 表分开存放。
+
+    分开的意义：`movies_rating` 是 ml-1m 数据集，重新导入（--reset）会整体清空，
+    不能让用户输入混进去。建模时两者合并，同 (user, movie) 以 Review 覆盖 Rating，
+    于是"我改了评分、推荐立刻变"的语义成立，数据集本身仍然只读。
+    """
+
+    user_id = models.IntegerField(db_index=True, verbose_name="用户ID")
+    movie = models.ForeignKey(
+        Movie, on_delete=models.CASCADE, related_name="reviews", db_column="movie_id", verbose_name="电影"
+    )
+    rating = models.PositiveSmallIntegerField(verbose_name="评分")
+    comment = models.CharField(max_length=200, blank=True, verbose_name="短评")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True, verbose_name="提交时间")
+
+    class Meta:
+        db_table = "movies_review"
+        unique_together = ("user_id", "movie")
+        verbose_name = "用户评价"
+        verbose_name_plural = verbose_name
+
+    def __str__(self):
+        return "用户 %s -> 电影 %s : %s 星" % (self.user_id, self.movie_id, self.rating)
