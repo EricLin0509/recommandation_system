@@ -60,6 +60,30 @@ def home(request):
     return render(request, "movies/home.html", context)
 
 
+def _page_window(page, radius=2):
+    """分页条要显示的页码，None 代表省略号。
+
+    195 页全铺出来会挤满一行，这里只给当前页左右各 2 页，并保留首末页，
+    中间用省略号衔接——和设计稿里 "1 2 3 … 195" 的形式一致。
+    """
+    current = page.number
+    last = page.paginator.num_pages
+    low = max(1, current - radius)
+    high = min(last, current + radius)
+
+    items = []
+    if low > 1:
+        items.append(1)
+        if low > 2:
+            items.append(None)
+    items.extend(range(low, high + 1))
+    if high < last:
+        if high < last - 1:
+            items.append(None)
+        items.append(last)
+    return items
+
+
 def movie_list(request):
     keyword = request.GET.get("q", "").strip()
     genre_id = request.GET.get("genre", "").strip()
@@ -73,6 +97,7 @@ def movie_list(request):
     page = paginator.get_page(request.GET.get("page"))
     context = {
         "page": page,
+        "page_window": _page_window(page),
         "keyword": keyword,
         "genre_id": genre_id,
         "genres": Genre.objects.all(),
@@ -178,6 +203,7 @@ def _detail_context(movie, user_id, form=None):
         "bars": bars,
         "total": total,
         "score_avg": score_avg,
+        "star_pct": round(score_avg / 5 * 100, 1) if total else 0,
         "dataset_total": dataset_total,
         "review_total": review_total,
         "recent": _recent_activity(movie),

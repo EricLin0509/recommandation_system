@@ -3,18 +3,27 @@
 {% block title %}{{ movie.title }} - 电影推荐系统{% endblock %}
 
 {% block content %}
-<div class="detail-head">
-    <h1>{{ movie.title }}</h1>
-    <p class="movie-meta">
-        {{ movie.year|default:"年份未知" }} · {{ movie.genre_text }} · MovieID {{ movie.movie_id }}
-    </p>
+<div class="detail-hero">
+    <div class="poster poster-lg tone-{{ movie.poster_tone }}">{{ movie.poster_initial }}</div>
+    <div class="hero-body">
+        <h1 class="hero-title">{{ movie.title }}</h1>
+        <p class="hero-meta">{{ movie.year|default:"年份未知" }} · {{ movie.genre_text }} · MovieID {{ movie.movie_id }}</p>
+        <div class="tag-row">
+            {% if movie.year %}<span class="tag tag-strong">{{ movie.year }}</span>{% endif %}
+            {% for genre in movie.genres.all %}<span class="tag">{{ genre.name }}</span>{% endfor %}
+        </div>
+    </div>
 </div>
 
 <div class="detail-grid">
     <div class="detail-panel">
         <h2>评分概览</h2>
         <div class="score-big">{{ score_avg|floatformat:1 }}</div>
-        <p class="movie-meta">共 {{ total }} 人评分</p>
+        <div class="rating-stars" aria-label="平均 {{ score_avg|floatformat:1 }} 星">
+            <span class="stars-bg">★★★★★</span>
+            <span class="stars-fg" style="width: {{ star_pct }}%">★★★★★</span>
+        </div>
+        <p class="score-count">共 {{ total }} 人评分</p>
         {% if review_total %}
         <p class="meta-note">
             数据集 {{ dataset_total }} 人 + 本站 {{ review_total }} 条评价，同一用户以本站评价为准
@@ -33,35 +42,34 @@
     </div>
 </div>
 
-<section class="section">
+<form class="review-form" method="post" action="{% url 'movies:rate' movie.movie_id %}">
+    {% csrf_token %}
     <h2>我的评价</h2>
-    <form class="review-form" method="post" action="{% url 'movies:rate' movie.movie_id %}">
-        {% csrf_token %}
-        <p class="movie-meta">
-            以数据集用户 {{ review_user_id }} 的身份评价；提交后会重建协同过滤模型，首页的推荐随之改变
-        </p>
-        {{ form.non_field_errors }}
-        <div class="form-row">
-            <span class="form-label">{{ form.rating.label }}</span>
-            <span class="star-choices">{{ form.rating }}</span>
-            <span class="form-error">{{ form.rating.errors|join:"、" }}</span>
-        </div>
-        <div class="form-row form-row-block">
-            <label class="form-label" for="{{ form.comment.id_for_label }}">{{ form.comment.label }}</label>
-            {{ form.comment }}
-            <span class="form-error">{{ form.comment.errors|join:"、" }}</span>
-        </div>
-        <div class="form-actions">
-            <button type="submit">{% if my_review %}更新评价{% else %}提交评价{% endif %}</button>
-            {% if my_review %}
-            <span class="movie-meta">你已给过 {{ my_review.rating }} 星，再次提交会覆盖上一次</span>
-            {% endif %}
-        </div>
-    </form>
-</section>
+    <p class="section-note">
+        以数据集用户 {{ review_user_id }} 的身份评价；提交后会重建协同过滤模型，首页的推荐随之改变
+    </p>
+    {{ form.non_field_errors }}
+    <div class="form-row">
+        <span class="form-label">{{ form.rating.label }}</span>
+        <div class="star-choices">{{ form.rating }}</div>
+        <span class="form-error">{{ form.rating.errors|join:"、" }}</span>
+    </div>
+    <div class="form-row">
+        <label class="form-label" for="{{ form.comment.id_for_label }}">{{ form.comment.label }}</label>
+    </div>
+    {{ form.comment }}
+    <span class="form-error">{{ form.comment.errors|join:"、" }}</span>
+    <div class="form-actions">
+        <button type="submit" class="btn btn-primary">{% if my_review %}更新评价{% else %}提交评价{% endif %}</button>
+        {% if my_review %}
+        <span class="section-note">你已给过 {{ my_review.rating }} 星，再次提交会覆盖上一次</span>
+        {% endif %}
+    </div>
+</form>
 
 <section class="section">
-    <h2>用户评价</h2>
+    <h2 class="section-title">用户评价</h2>
+    <div class="table-card">
     <table class="data-table">
         <tr>
             <th>用户</th>
@@ -72,18 +80,20 @@
         {% for review in reviews %}
         <tr>
             <td>{{ review.user_id }}</td>
-            <td>{{ review.rating }} 星</td>
+            <td class="cell-score"><span class="star-glyph">★</span>{{ review.rating }}</td>
             <td>{{ review.comment|default:"—" }}</td>
             <td>{{ review.created_at|date:"Y-m-d H:i" }}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="4">还没有人评价这部电影</td></tr>
+        <tr><td colspan="4" class="cell-empty">还没有人评价这部电影</td></tr>
         {% endfor %}
     </table>
+    </div>
 </section>
 
 <section class="section">
-    <h2>最新动态</h2>
+    <h2 class="section-title">最新动态</h2>
+    <div class="table-card">
     <table class="data-table">
         <tr>
             <th>用户</th>
@@ -94,19 +104,20 @@
         {% for item in recent %}
         <tr>
             <td>{{ item.user_id }}</td>
-            <td>{{ item.rating }}</td>
+            <td class="cell-score"><span class="star-glyph">★</span>{{ item.rating }}</td>
             <td>{{ item.source }}</td>
             <td>{{ item.when }}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="4">暂无评分记录</td></tr>
+        <tr><td colspan="4" class="cell-empty">暂无评分记录</td></tr>
         {% endfor %}
     </table>
+    </div>
 </section>
 
 <section class="section">
-    <h2>相关推荐</h2>
-    <p class="empty">
+    <h2 class="section-title">相关推荐</h2>
+    <p class="section-note">
         {% if similar_fallback %}
         该片尚无协同过滤邻居，先展示同类目高分电影
         {% else %}
@@ -116,11 +127,15 @@
     <div class="card-grid">
         {% for item in similar %}
         <a class="movie-card" href="{% url 'movies:detail' item.movie.movie_id %}">
-            <div class="movie-title">{{ item.movie.title }}</div>
-            <div class="movie-meta">{{ item.movie.year|default:"年份未知" }} · {{ item.movie.genre_text }}</div>
-            <div class="movie-score">
-                {% if similar_fallback %}评分{% else %}相似度 {{ item.score|floatformat:4 }}{% endif %}
-                · {{ item.movie.rating_count }} 人
+            <div class="poster poster-md tone-{{ item.movie.poster_tone }}">{{ item.movie.poster_initial }}</div>
+            <div class="card-body">
+                <div class="movie-title">{{ item.movie.title }}</div>
+                <div class="movie-meta">{{ item.movie.year|default:"年份未知" }} · {{ item.movie.genre_text }}</div>
+                <div class="movie-score">
+                    <span class="star-glyph">★</span>
+                    {% if similar_fallback %}评分 {{ item.movie.rating_avg|floatformat:1 }}{% else %}相似度 {{ item.score|floatformat:4 }}{% endif %}
+                    · {{ item.movie.rating_count }} 人
+                </div>
             </div>
         </a>
         {% empty %}

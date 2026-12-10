@@ -10,36 +10,73 @@
     <script src="{% static 'js/books.js' %}"></script>
 </head>
 <body>
-<div class="page">
-    <header class="site-header">
-        <h3>电影推荐系统</h3>
-    </header>
-    <menu class="site-menu">
-        <a href="{% url 'home' %}">首页</a>
-        <a href="{% url 'movies:list' %}">电影列表</a>
-        <a href="/authors/">作者列表</a>
-        <a href="/admin/">后台管理</a>
-        <button type="button" onclick="file_new()">New...</button>
-        <button type="button" onclick="file_open()">Open...</button>
-        <button type="button" onclick="file_save()">Save</button>
-    </menu>
-    <div class="content">
-        {% if messages %}
-        <div class="messages">
-            {% for message in messages %}
-            <div class="message message-{{ message.tags|default:'info' }}">{{ message }}</div>
-            {% endfor %}
+<header class="topbar">
+    <div class="topbar-inner">
+        <a class="brand" href="{% url 'home' %}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+                <path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"></path>
+            </svg>
+            <span>电影推荐系统</span>
+        </a>
+        <div class="topbar-actions">
+            <form class="nav-search" method="get" action="{% url 'movies:list' %}">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"></circle>
+                    <path d="m20 20-3.5-3.5"></path>
+                </svg>
+                <input type="search" name="q" value="{{ request.GET.q }}" placeholder="搜索">
+            </form>
+            <button type="button" class="icon-btn" aria-label="通知">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                    <path d="M13.7 21a2 2 0 0 1-3.4 0"></path>
+                </svg>
+            </button>
+            <span class="avatar" aria-label="当前用户">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="8" r="3.6"></circle>
+                    <path d="M4.5 20a7.5 7.5 0 0 1 15 0"></path>
+                </svg>
+            </span>
         </div>
-        {% endif %}
-        {% block content %}
-        <p>这是主体内容可以被子模板重写</p>
-        {% endblock content %}
     </div>
+</header>
+
+<nav class="navbar">
+    <div class="navbar-inner">
+        <div class="nav-links">
+            <a class="nav-link {% if request.path == '/' %}is-active{% endif %}" href="{% url 'home' %}">首页</a>
+            <a class="nav-link {% if request.path|slice:':8' == '/movies/' %}is-active{% endif %}" href="{% url 'movies:list' %}">电影列表</a>
+            <a class="nav-link {% if request.path|slice:':9' == '/authors/' %}is-active{% endif %}" href="/authors/">作者列表</a>
+            <a class="nav-link {% if request.path|slice:':7' == '/admin/' %}is-active{% endif %}" href="/admin/">后台管理</a>
+        </div>
+        <div class="nav-actions">
+            <button type="button" class="nav-btn" onclick="file_new()">+ New...</button>
+            <button type="button" class="nav-btn" onclick="file_open()">Open...</button>
+            <button type="button" class="nav-btn" onclick="file_save()">Save</button>
+        </div>
+    </div>
+</nav>
+
+<main class="page">
+    {% if messages %}
+    <div class="messages">
+        {% for message in messages %}
+        <div class="message {{ message.tags }}">{{ message }}</div>
+        {% endfor %}
+    </div>
+    {% endif %}
+    {% block content %}
+    <p>这是主体内容可以被子模板重写</p>
+    {% endblock content %}
     <footer class="site-footer">
-        <pre>
-数据来源：MovieLens ml-1m（GroupLens Research）
-        </pre>
+        数据来源：MovieLens ml-1m（GroupLens Research）
     </footer>
-</div>
+</main>
 </body>
 </html>

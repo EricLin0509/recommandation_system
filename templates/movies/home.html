@@ -5,18 +5,20 @@
 {% block content %}
 <div class="stat-bar">
     <span>电影 <strong>{{ movie_total }}</strong> 部</span>
+    <i></i>
     <span>评分 <strong>{{ rating_total }}</strong> 条</span>
+    <i></i>
     <span>用户 <strong>{{ user_total }}</strong> 位</span>
 </div>
 
 <section class="section">
-    <h2>为你推荐 · ItemCF</h2>
+    <h2 class="section-title">为你推荐 · ItemCF</h2>
     <form class="user-switch" method="get" action="{% url 'home' %}">
         <label for="user-input">数据集用户 ID</label>
         <input id="user-input" type="number" name="user" min="1" max="{{ user_total }}" value="{{ user_id }}">
-        <button type="submit">切换用户</button>
+        <button type="submit" class="btn">切换用户</button>
     </form>
-    <p class="empty">
+    <p class="section-note">
         {% if personalized_fallback %}
         用户 {{ user_id }} 没有评分记录，先展示高分电影；换一个有评分的用户即可看到协同过滤结果
         {% else %}
@@ -26,9 +28,12 @@
     <div class="card-grid">
         {% for item in personalized %}
         <a class="movie-card" href="{% url 'movies:detail' item.movie.movie_id %}">
-            <div class="movie-title">{{ item.movie.title }}</div>
-            <div class="movie-meta">{{ item.movie.year|default:"年份未知" }} · {{ item.movie.genre_text }}</div>
-            <div class="movie-score">推荐分 {{ item.score|floatformat:2 }} · 评分 {{ item.movie.rating_avg|floatformat:1 }}</div>
+            <div class="poster poster-md tone-{{ item.movie.poster_tone }}">{{ item.movie.poster_initial }}</div>
+            <div class="card-body">
+                <div class="movie-title">{{ item.movie.title }}</div>
+                <div class="movie-meta">{{ item.movie.year|default:"年份未知" }} · {{ item.movie.genre_text }}</div>
+                <div class="movie-score"><span class="star-glyph">★</span> 推荐分 {{ item.score|floatformat:2 }} · 评分 {{ item.movie.rating_avg|floatformat:1 }}</div>
+            </div>
         </a>
         {% empty %}
         <p class="empty">暂无数据，请先执行导入命令</p>
@@ -37,13 +42,16 @@
 </section>
 
 <section class="section">
-    <h2>热门推荐</h2>
+    <h2 class="section-title">热门推荐</h2>
     <div class="card-grid">
         {% for movie in popular %}
         <a class="movie-card" href="{% url 'movies:detail' movie.movie_id %}">
-            <div class="movie-title">{{ movie.title }}</div>
-            <div class="movie-meta">{{ movie.year|default:"年份未知" }} · {{ movie.genre_text }}</div>
-            <div class="movie-score">评分 {{ movie.rating_avg|floatformat:1 }} · {{ movie.rating_count }} 人</div>
+            <div class="poster poster-md tone-{{ movie.poster_tone }}">{{ movie.poster_initial }}</div>
+            <div class="card-body">
+                <div class="movie-title">{{ movie.title }}</div>
+                <div class="movie-meta">{{ movie.year|default:"年份未知" }} · {{ movie.genre_text }}</div>
+                <div class="movie-score"><span class="star-glyph">★</span> 评分 {{ movie.rating_avg|floatformat:1 }} · {{ movie.rating_count }} 人</div>
+            </div>
         </a>
         {% empty %}
         <p class="empty">暂无数据，请先执行导入命令</p>
@@ -52,13 +60,16 @@
 </section>
 
 <section class="section">
-    <h2>高分好评</h2>
+    <h2 class="section-title">高分好评</h2>
     <div class="card-grid">
         {% for movie in top_rated %}
         <a class="movie-card" href="{% url 'movies:detail' movie.movie_id %}">
-            <div class="movie-title">{{ movie.title }}</div>
-            <div class="movie-meta">{{ movie.year|default:"年份未知" }} · {{ movie.genre_text }}</div>
-            <div class="movie-score">评分 {{ movie.rating_avg|floatformat:1 }} · {{ movie.rating_count }} 人</div>
+            <div class="poster poster-md tone-{{ movie.poster_tone }}">{{ movie.poster_initial }}</div>
+            <div class="card-body">
+                <div class="movie-title">{{ movie.title }}</div>
+                <div class="movie-meta">{{ movie.year|default:"年份未知" }} · {{ movie.genre_text }}</div>
+                <div class="movie-score"><span class="star-glyph">★</span> 评分 {{ movie.rating_avg|floatformat:1 }} · {{ movie.rating_count }} 人</div>
+            </div>
         </a>
         {% empty %}
         <p class="empty">暂无数据，请先执行导入命令</p>
@@ -67,7 +78,8 @@
 </section>
 
 <section class="section">
-    <h2>最新评分</h2>
+    <h2 class="section-title">最新评分</h2>
+    <div class="table-card">
     <table class="data-table">
         <tr>
             <th>用户</th>
@@ -77,12 +89,13 @@
         {% for rating in latest %}
         <tr>
             <td>{{ rating.user_id }}</td>
-            <td><a href="{% url 'movies:detail' rating.movie.movie_id %}">{{ rating.movie.title }}</a></td>
-            <td>{{ rating.rating }}</td>
+            <td><div class="cell-title"><a href="{% url 'movies:detail' rating.movie.movie_id %}">{{ rating.movie.title }}</a></div></td>
+            <td class="cell-score"><span class="star-glyph">★</span>{{ rating.rating }}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="3">暂无评分记录</td></tr>
+        <tr><td colspan="3" class="cell-empty">暂无评分记录</td></tr>
         {% endfor %}
     </table>
+    </div>
 </section>
 {% endblock content %}

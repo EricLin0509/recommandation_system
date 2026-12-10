@@ -75,6 +75,26 @@ class Movie(models.Model):
     def genre_text(self):
         return " / ".join(g.name for g in self.genres.all())
 
+    @property
+    def poster_initial(self):
+        """片名首字母，用于生成占位海报。
+
+        数据集里没有封面图，前端用渐变方块 + 首字母代替真实海报，布局仍与
+        设计稿一致。跳过开头的 "The " 让首字母更有辨识度。
+        """
+        title = self.title.lstrip("\"'([ ").strip()
+        if title.upper().startswith("THE "):
+            title = title[4:]
+        for char in title:
+            if char.isalnum():
+                return char.upper()
+        return "?"
+
+    @property
+    def poster_tone(self):
+        """占位海报的配色编号 0~7，按 movie_id 取模，保证同一部片颜色稳定。"""
+        return self.movie_id % 8
+
 
 class MlUser(models.Model):
     user_id = models.IntegerField(primary_key=True, verbose_name="用户ID")

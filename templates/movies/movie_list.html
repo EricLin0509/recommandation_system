@@ -3,48 +3,89 @@
 {% block title %}电影列表 - 电影推荐系统{% endblock %}
 
 {% block content %}
-<h1>电影列表</h1>
+<div class="list-head">
+    <h1>电影列表</h1>
+    <span class="list-count">共 {{ total }} 部</span>
+</div>
 
 <form class="filter-bar" method="get" action="{% url 'movies:list' %}">
-    <input type="text" name="q" value="{{ keyword }}" placeholder="按片名搜索">
+    <label class="filter-search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+        </svg>
+        <input type="text" name="q" value="{{ keyword }}" placeholder="按片名搜索">
+    </label>
     <select name="genre">
         <option value="">全部类别</option>
         {% for genre in genres %}
         <option value="{{ genre.id }}" {% if genre_id == genre.id|stringformat:"s" %}selected{% endif %}>{{ genre.name }}</option>
         {% endfor %}
     </select>
-    <button type="submit">搜索</button>
-    <span class="result-count">共 {{ total }} 部</span>
+    <button type="submit" class="btn btn-primary">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+        </svg>
+        搜索
+    </button>
 </form>
 
+<div class="genre-pills">
+    <a class="genre-pill {% if not genre_id %}is-active{% endif %}" href="{% querystring genre=None page=None %}">全部</a>
+    {% for genre in genres %}
+    <a class="genre-pill {% if genre_id == genre.id|stringformat:'s' %}is-active{% endif %}"
+       href="{% querystring genre=genre.id page=None %}">{{ genre.name }}</a>
+    {% endfor %}
+</div>
+
+<div class="table-card">
 <table class="data-table">
     <tr>
+        <th>封面</th>
         <th>片名</th>
         <th>年份</th>
         <th>类别</th>
         <th>评分人数</th>
         <th>平均评分</th>
+        <th>操作</th>
     </tr>
     {% for movie in page %}
     <tr>
-        <td><a href="{% url 'movies:detail' movie.movie_id %}">{{ movie.title }}</a></td>
+        <td><div class="poster poster-sm tone-{{ movie.poster_tone }}">{{ movie.poster_initial }}</div></td>
+        <td><div class="cell-title"><a href="{% url 'movies:detail' movie.movie_id %}">{{ movie.title }}</a></div></td>
         <td>{{ movie.year|default:"-" }}</td>
-        <td>{{ movie.genre_text }}</td>
+        <td><span class="genre-badge">{{ movie.genre_text }}</span></td>
         <td>{{ movie.rating_count }}</td>
-        <td>{{ movie.rating_avg|floatformat:2 }}</td>
+        <td class="cell-score"><span class="star-glyph">★</span>{{ movie.rating_avg|floatformat:2 }}</td>
+        <td><a class="btn" href="{% url 'movies:detail' movie.movie_id %}">查看</a></td>
     </tr>
     {% empty %}
-    <tr><td colspan="5">没有符合条件的电影</td></tr>
+    <tr><td colspan="7" class="cell-empty">没有符合条件的电影</td></tr>
     {% endfor %}
 </table>
+</div>
 
 <nav class="pagination">
-    {% if page.has_previous %}
-    <a href="{% querystring page=page.previous_page_number %}">上一页</a>
-    {% endif %}
     <span>第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
-    {% if page.has_next %}
-    <a href="{% querystring page=page.next_page_number %}">下一页</a>
-    {% endif %}
+    <div class="pagination-pages">
+        {% if page.has_previous %}
+        <a class="page-arrow" href="{% querystring page=page.previous_page_number %}">上一页</a>
+        {% endif %}
+        {% for num in page_window %}
+        {% if num is None %}
+        <span class="page-num ellipsis">…</span>
+        {% elif num == page.number %}
+        <span class="page-num is-current">{{ num }}</span>
+        {% else %}
+        <a href="{% querystring page=num %}">{{ num }}</a>
+        {% endif %}
+        {% endfor %}
+        {% if page.has_next %}
+        <a class="page-arrow" href="{% querystring page=page.next_page_number %}">下一页</a>
+        {% endif %}
+    </div>
 </nav>
 {% endblock content %}
