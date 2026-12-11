@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+
+{% block title %}修改作者 - {{ author.name }}{% endblock %}
+
+{% block content %}
+<div class="detail-panel">
+    <h2>修改作者 · #{{ author.id }}</h2>
+    <form method="post" action="{% url 'author_edit' author.pk %}">
+        {% csrf_token %}
+        {{ form.non_field_errors }}
+        <div class="form-field">
+            <label class="form-label" for="{{ form.name.id_for_label }}">{{ form.name.label }}</label>
+            {{ form.name }}
+            <span class="form-error">{{ form.name.errors|join:"、" }}</span>
+        </div>
+        <div class="form-field">
+            <label class="form-label" for="{{ form.email.id_for_label }}">{{ form.email.label }}</label>
+            {{ form.email }}
+            <span class="form-error">{{ form.email.errors|join:"、" }}</span>
+        </div>
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">保存修改</button>
+            <a class="btn" href="{% url 'author_detail' author.pk %}">取消</a>
+        </div>
+    </form>
+</div>
+{% endblock content %}

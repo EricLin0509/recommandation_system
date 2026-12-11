@@ -1,0 +1,19 @@
+{% extends 'base.html' %}
+
+{% block title %}删除作者 - {{ author.name }}{% endblock %}
+
+{% block content %}
+<div class="detail-panel">
+    <h2>确认删除</h2>
+    <p class="confirm-text">
+        确定要删除作者「{{ author.name }}」（{{ author.email }}）吗？此操作不可撤销。
+    </p>
+    <form method="post" action="{% url 'author_delete' author.pk %}">
+        {% csrf_token %}
+        <div class="form-actions">
+            <button type="submit" class="btn btn-danger">确认删除</button>
+            <a class="btn" href="{% url 'author_detail' author.pk %}">取消</a>
+        </div>
+    </form>
+</div>
+{% endblock content %}

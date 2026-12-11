@@ -16,10 +16,10 @@
         <td>{{ i.id }}</td>
         <td>{{ i.name }}</td>
         <td>{{ i.email }}</td>
-        <td>
-            <a href="javascript:alert('占位，修改功能待开发')">修改</a>
-            <a href="javascript:alert('占位，删除功能待开发')">删除</a>
-            <a href="javascript:alert('占位，查看详情功能待开发')">查看详情</a>
+        <td class="cell-actions">
+            <a href="{% url 'author_edit' i.pk %}">修改</a>
+            <a href="{% url 'author_delete' i.pk %}">删除</a>
+            <a href="{% url 'author_detail' i.pk %}">查看详情</a>
         </td>
     </tr>
     {% empty %}

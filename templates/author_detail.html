@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ author.name }} - 作者详情{% endblock %}
+
+{% block content %}
+<div class="detail-hero">
+    <div class="hero-body">
+        <h1 class="hero-title">{{ author.name }}</h1>
+        <p class="hero-meta">作者编号 #{{ author.id }}</p>
+        <div class="tag-row">
+            <span class="tag tag-strong">{{ author.email }}</span>
+        </div>
+    </div>
+</div>
+
+<div class="detail-panel">
+    <h2>作者信息</h2>
+    <div class="kv-row">
+        <span class="kv-key">姓名</span>
+        <span class="kv-value">{{ author.name }}</span>
+    </div>
+    <div class="kv-row">
+        <span class="kv-key">邮箱</span>
+        <span class="kv-value">{{ author.email }}</span>
+    </div>
+    <div class="form-actions">
+        <a class="btn" href="{% url 'authors' %}">返回列表</a>
+        <a class="btn" href="{% url 'author_edit' author.pk %}">修改</a>
+        <a class="btn btn-danger" href="{% url 'author_delete' author.pk %}">删除</a>
+    </div>
+</div>
+{% endblock content %}

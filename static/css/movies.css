@@ -1057,6 +1057,98 @@ a {
     background: var(--surface);
 }
 
+/* ---------------- 作者详情 / 编辑 / 删除 ---------------- */
+
+/* 详情页的键值行：左列定宽做对齐，长邮箱靠 min-width:0 + 换行兜住 */
+.kv-row {
+    display: flex;
+    gap: 12px;
+    padding: 7px 0;
+    border-bottom: 1px solid #f2e9e6;
+    font-size: 13px;
+}
+
+.kv-row:last-child {
+    border-bottom: 0;
+}
+
+.kv-key {
+    flex: none;
+    width: 62px;
+    color: var(--ink-faint);
+    font-size: 12.5px;
+}
+
+.kv-value {
+    min-width: 0;
+    word-break: break-all;
+    color: var(--ink);
+}
+
+/* 表单字段竖排：label 在上、输入框占满整行，比 form-row 的横排更适合长邮箱 */
+.form-field {
+    margin-bottom: 14px;
+}
+
+.form-field .form-label {
+    display: block;
+    width: auto;
+    margin-bottom: 6px;
+}
+
+.form-input {
+    width: 100%;
+    padding: 7px 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: #fbf6f4;
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    outline: none;
+    transition: border-color .15s, background .15s;
+}
+
+.form-input:focus {
+    border-color: var(--line-strong);
+    background: var(--surface);
+}
+
+.btn-danger {
+    border-color: #b0473f;
+    background: #b0473f;
+    color: #fff;
+}
+
+.btn-danger:hover {
+    border-color: #93392f;
+    background: #93392f;
+    color: #fff;
+}
+
+.confirm-text {
+    margin: 0 0 4px;
+    font-size: 13px;
+    line-height: 1.7;
+    color: var(--ink-soft);
+}
+
+.data-table .cell-actions a {
+    margin-right: 12px;
+    color: var(--accent);
+    font-size: 12.5px;
+    white-space: nowrap;
+}
+
+.data-table .cell-actions a:hover {
+    color: var(--accent-dark);
+    text-decoration: underline;
+}
+
+.data-table .cell-actions a:last-child {
+    margin-right: 0;
+}
+
 /* ---------------- 响应式 ---------------- */
 
 @media (max-width: 1000px) {
