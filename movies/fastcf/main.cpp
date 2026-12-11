@@ -1,45 +1,20 @@
 #define PY_SSIZE_T_CLEAN
-#define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
+/* This is the one translation unit that owns numpy's shared API table and
+   calls import_array(); see the explanation in csr.hpp */
+#define FASTCF_NUMPY_IMPORT
 #include <Python.h>
-#include <numpy/arrayobject.h>
 
-#include <algorithm>
-#include <climits>
-#include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <functional>
-#include <memory>
 #include <utility>
 #include <vector>
 
+#include "csr.hpp"
+#include "itemcf.hpp"
 #include "python_thread.hpp"
 
-#ifndef __maybe_unused
-#define __maybe_unused [[maybe_unused]]
-#endif
-
-template <typename T>
-using vector = std::vector<T>;
-
-template <typename T>
-using shared_ptr = std::shared_ptr<T>;
-
-// Using SOA layout for CSR struct
-
-typedef struct {
-    int32_t n_rows;
-    int32_t n_cols;
-    int32_t n_nonzero;
-    vector<int32_t> row_ptr;    // n_rows + 1
-    vector<int32_t> col_idx;    // n_nonzero
-    vector<float> data_list;    // n_nonzero
-    // Compact row index -> original row id. Filled only by
-    // parse_compressed_csr. Left empty by the standard layout, where the
-    // row index already is the original row id.
-    vector<int32_t> row_ids;    // n_rows
-} CSR;
-
+/* Holds the numpy buffers borrowed from Python and releases them on every
+   exit path, including the early returns below. */
 typedef struct BufferGuard {
     Py_buffer bufs[5];
     uint32_t got_buf = 0;
@@ -60,149 +35,6 @@ typedef struct BufferGuard {
 
 } BufferGuard;
 
-// Compressed CSR: rows that never appear in the COO input are dropped and the
-// remaining ones are renumbered 0 .. n_rows-1. `row_ids` stores the original
-// row id of every compact row, which keeps the layout invertible: original
-// row id = row_ids[compact_row]. row_ptr therefore has length n_rows + 1
-// (instead of n_users + 1) and is still monotone non-decreasing.
-//
-// Precondition: rows are non-decreasing and 0 <= rows[i] < n_users.
-__maybe_unused
-static void parse_compressed_csr(
-    CSR *csr,
-    int32_t n_coo,
-    int32_t n_users,
-    int32_t n_movies,
-    const int32_t *rows,
-    const int32_t *cols,
-    const float *values)
-{
-    /* Only reject null pointers when there is data to read; an empty input
-       is legal and must still produce a valid (all-zero) row_ptr */
-    if (n_coo > 0 && (rows == nullptr || cols == nullptr || values == nullptr))
-        return;
-
-    int32_t n_rows = 0;
-    int32_t n_nonzero = 0;
-    int32_t curr_row = INT_MIN; // sentinel: real row ids are always >= 0
-
-    /* Number of compact rows is bounded by min(n_coo, n_users) */
-    csr->row_ptr.assign((n_coo < n_users ? n_coo : n_users) + 1, 0);
-    csr->row_ids.clear();
-    csr->row_ids.reserve(csr->row_ptr.size() - 1);
-    csr->col_idx.resize(n_coo);
-    csr->data_list.resize(n_coo);
-
-    for (int32_t i = 0; i < n_coo; i++)
-    {
-        /* A new original row starts here: remember its id and record where
-           its data begins in the compact layout */
-        if (rows[i] != curr_row)
-        {
-            curr_row = rows[i];
-            csr->row_ids.push_back(curr_row);
-            csr->row_ptr[n_rows] = n_nonzero;
-            n_rows++;
-        }
-
-        /* Zero values are not stored, but the row itself is kept: a row whose
-           values are all zero simply becomes a compact row of length 0 */
-        if (values[i] != 0.0f)
-        {
-            csr->col_idx[n_nonzero] = cols[i];
-            csr->data_list[n_nonzero] = values[i];
-            n_nonzero++;
-        }
-    }
-
-    /* Seal the last compact row, then shrink every array to its final size */
-    csr->row_ptr[n_rows] = n_nonzero;
-    csr->row_ptr.resize(n_rows + 1);
-    csr->row_ids.resize(n_rows);
-    csr->col_idx.resize(n_nonzero);
-    csr->data_list.resize(n_nonzero);
-
-    csr->n_rows = n_rows;
-    csr->n_cols = n_movies;
-    csr->n_nonzero = n_nonzero;
-}
-
-// Standard CSR: row_ptr has length n_users + 1 and every original row keeps
-// its own slot, so an empty row is encoded as two adjacent equal values
-// (i.e. its length is 0). Row index == original row id, no mapping needed.
-//
-// Precondition: rows are non-decreasing and 0 <= rows[i] < n_users.
-static void parse_csr(
-    CSR *csr,
-    int32_t n_coo,
-    int32_t n_users,
-    int32_t n_movies,
-    const int32_t *rows,
-    const int32_t *cols,
-    const float *values)
-{
-    /* Same guard as the compressed layout: empty input is still valid */
-    if (n_coo > 0 && (rows == nullptr || cols == nullptr || values == nullptr))
-        return;
-
-    csr->n_rows = n_users;
-    csr->n_cols = n_movies;
-    csr->n_nonzero = n_coo;
-
-    csr->row_ptr.assign(n_users + 1, 0);
-    csr->row_ids.clear();
-    csr->col_idx.resize(n_coo);
-    csr->data_list.resize(n_coo);
-
-    int32_t curr_row = 0;
-
-    for (int32_t k = 0; k < n_coo; k++)
-    {
-        /* Advance to the row this entry belongs to; every skipped empty row
-           gets length 0 because it shares its offset with the next row */
-        while (curr_row < rows[k])
-        {
-            curr_row++;
-            csr->row_ptr[curr_row] = k;
-        }
-        csr->col_idx[k] = cols[k];
-        csr->data_list[k] = values[k];
-    }
-
-    /* Tail: every remaining trailing empty row ends at n_coo */
-    while (curr_row < n_users)
-    {
-        curr_row++;
-        csr->row_ptr[curr_row] = n_coo;
-    }
-}
-
-/* Wrap a vector into a fresh numpy array. A copy is unavoidable here because
-   the vector owns its storage and numpy needs to own the returned buffer */
-__maybe_unused
-static PyObject *to_numpy_i32(const vector<int32_t> &v)
-{
-    npy_intp dims[1] = {(npy_intp)v.size()};
-    PyObject *arr = PyArray_SimpleNew(1, dims, NPY_INT32);
-    if (arr == nullptr)
-        return nullptr;
-    if (!v.empty())
-        memcpy((void *)PyArray_DATA((PyArrayObject *)arr), v.data(), v.size() * sizeof(int32_t));
-    return arr;
-}
-
-__maybe_unused
-static PyObject *to_numpy_f32(const vector<float> &v)
-{
-    npy_intp dims[1] = {(npy_intp)v.size()};
-    PyObject *arr = PyArray_SimpleNew(1, dims, NPY_FLOAT32);
-    if (arr == nullptr)
-        return nullptr;
-    if (!v.empty())
-        memcpy((void *)PyArray_DATA((PyArrayObject *)arr), v.data(), v.size() * sizeof(float));
-    return arr;
-}
-
 /* Require a C-contiguous specified type buffer, otherwise raise TypeError */
 static bool require_type(const Py_buffer &b, const char *name, const char *type)
 {
@@ -215,371 +47,6 @@ static bool require_type(const Py_buffer &b, const char *name, const char *type)
     return true;
 }
 
-#ifdef FASTCF_DEBUG
-/* Validate the structural invariants of a CSR that already lives in C memory.
-   A model can only be reached through the capsule produced by ItemCF_Build,
-   so the layout should always be consistent; the check stays because a bad
-   capsule must not turn into an out-of-bounds read inside itemcf_recommend */
-static bool validate_csr(const CSR &m)
-{
-    if ((int32_t)m.row_ptr.size() != m.n_rows + 1 ||
-        (int32_t)m.col_idx.size() != m.n_nonzero ||
-        (int32_t)m.data_list.size() != m.n_nonzero)
-    {
-        PyErr_SetString(PyExc_ValueError,
-                        "CSR vector lengths disagree with its dimensions");
-        return false;
-    }
-    if (m.row_ptr.empty())
-    {
-        PyErr_SetString(PyExc_ValueError, "row_ptr must hold at least one element");
-        return false;
-    }
-    if (m.row_ptr[0] != 0 || m.row_ptr[m.n_rows] != m.n_nonzero)
-    {
-        PyErr_Format(PyExc_ValueError, "row_ptr[0]=%d row_ptr[last]=%d, expected 0 and %d",
-                     m.row_ptr[0], m.row_ptr[m.n_rows], m.n_nonzero);
-        return false;
-    }
-    for (int32_t r = 1; r <= m.n_rows; ++r)
-    {
-        if (m.row_ptr[r] < m.row_ptr[r - 1])
-        {
-            PyErr_Format(PyExc_ValueError, "row_ptr must be non-decreasing, violated at %d", r);
-            return false;
-        }
-    }
-    return true;
-}
-#else
-/* Release build trusts the capsule: it can only come from ItemCF_Build, and
-   that entry point already validates every input it receives. The full check
-   walks row_ptr once per call, which is pure overhead on a structure that
-   nothing outside this file can forge */
-static inline bool validate_csr(const CSR &)
-{
-    return true;
-}
-#endif
-
-// Transpose a CSR matrix in place-free fashion: out becomes the transposed
-// view of in, so out->n_rows == in->n_cols and out->n_cols == in->n_rows.
-// Works on both the standard and the compressed layout, because the mapping
-// between rows and columns is purely structural (row_ids is not carried over).
-static void csr_transpose(CSR *out, const CSR *in)
-{
-    if (out == nullptr || in == nullptr)
-        return;
-
-    if (in->n_rows == 0 || in->n_cols == 0)
-        return;
-
-    out->n_rows = in->n_cols;
-    out->n_cols = in->n_rows;
-    out->n_nonzero = in->n_nonzero;
-
-    out->row_ptr.assign(in->n_cols + 1, 0);
-    out->col_idx.resize(in->n_nonzero);
-    out->data_list.resize(in->n_nonzero);
-    out->row_ids.clear();
-
-    /* Pass 1: count how many entries each column holds. The count is written
-       one slot ahead (col + 1) so that the prefix sum below turns it into the
-       row boundary directly, without shifting afterwards */
-    for (int32_t k = 0; k < in->n_nonzero; k++)
-        out->row_ptr[in->col_idx[k] + 1]++;
-
-    /* Pass 2: prefix sum, so row_ptr[r] is the start offset of row r */
-    for (int32_t r = 1; r <= in->n_cols; r++)
-        out->row_ptr[r] += out->row_ptr[r - 1];
-
-    /* Pass 3: scatter every entry into its transposed slot. cursor tracks the
-       next free position inside each row, because row_ptr itself is the final
-       result and must not be modified while filling */
-    vector<int32_t> cursor(out->row_ptr.begin(), out->row_ptr.end() - 1);
-    for (int32_t u = 0; u < in->n_rows; u++)
-    {
-        for (int32_t p = in->row_ptr[u]; p < in->row_ptr[u + 1]; p++)
-        {
-            int32_t pos = cursor[in->col_idx[p]]++;
-            out->col_idx[pos] = u;
-            out->data_list[pos] = in->data_list[p];
-        }
-    }
-}
-
-/* The three output arrays are handed to Python without copying. The CSR
-   itself is moved to the heap and wrapped in a capsule: every numpy array
-   keeps a reference to that capsule as its base object, so the storage
-   lives exactly as long as at least one of the arrays does. */
-static const char kCSRCapsuleName[] = "fastcf.CSR";
-
-static PyObject *make_csr_capsule(CSR **out)
-{
-    if (out == nullptr) return nullptr;
-    *out = nullptr;
-
-    CSR *csr = new CSR;
-    PyObject *cap = PyCapsule_New(csr, kCSRCapsuleName, [](PyObject *cap) {
-        delete static_cast<CSR *>(PyCapsule_GetPointer(cap, kCSRCapsuleName));
-    });
-
-    if (cap == nullptr)
-    {
-        delete csr;
-        return nullptr;
-    }
-
-    *out = csr;
-    return cap;
-}
-
-/* Borrow one CSR vector as a read-only numpy array. `base` is the capsule
-   owning the CSR: numpy holds a reference to it, which keeps the vectors
-   alive for as long as any returned array is reachable. No copy is made,
-   because the similarity matrix of ml-1m holds millions of entries */
-static PyObject *csr_vector_view(int typenum, size_t count, void *data, PyObject *base)
-{
-    npy_intp dims[1] = {(npy_intp)count};
-    PyObject *arr = PyArray_SimpleNewFromData(1, dims, typenum, data);
-    if (arr == nullptr)
-        return nullptr;
-
-    /* SetBaseObject steals the reference, so hand it a fresh one: the caller
-       keeps its own reference to the capsule */
-    Py_INCREF(base);
-    if (PyArray_SetBaseObject((PyArrayObject *)arr, base) < 0)
-    {
-        Py_DECREF(base);
-        Py_DECREF(arr);
-        return nullptr;
-    }
-
-    /* The model is cached and shared between threads, so expose it read-only:
-       one stray assignment from Python would corrupt every later request */
-    PyArray_CLEARFLAGS((PyArrayObject *)arr, NPY_ARRAY_WRITEABLE);
-    return arr;
-}
-
-// ItemCF similarity: turn the user-item interaction matrix into a sparse
-// item-item similarity matrix.
-//
-// Both CSR arguments describe the SAME interaction matrix from two angles:
-//   user_items : rows = users, cols = items  (standard layout)
-//   item_users : rows = items, cols = users  (obtained via csr_transpose)
-// They must be kept consistent; only `item_users` drives the outer loop.
-//
-// Formula (cosine over the user sets, weighted by inverse user frequency):
-//   sim(i, j) = sum_{u in U_i cap U_j} 1/log(1+|N(u)|)
-//               ----------------------------------------------
-//                       sqrt(|U_i| * |U_j|)
-//
-// The IUF weight damps users who rated thousands of items, otherwise they
-// would dominate every co-occurrence count and make blockbusters look
-// similar to everything.
-//
-// top_k <= 0 means "keep all neighbours"; min_sim filters weak edges.
-// The result is written into `out` as a CSR with rows = items, cols = items,
-// where every row holds at most top_k entries ordered from best to worst.
-static void itemcf_similarity(CSR *out, const CSR *user_items, const CSR *item_users,
-                              int32_t top_k, float min_sim)
-{
-    if (out == nullptr || user_items == nullptr || item_users == nullptr)
-        return;
-
-    const int32_t n_items = item_users->n_rows;
-    const int32_t n_users = user_items->n_rows;
-    const bool limited = top_k > 0;
-
-    out->n_rows = n_items;
-    out->n_cols = n_items;
-    out->n_nonzero = 0;
-    out->row_ptr.assign(n_items + 1, 0);
-    out->col_idx.clear();
-    out->data_list.clear();
-    out->row_ids.clear();
-
-    if (n_items <= 0 || n_users <= 0)
-        return;
-
-    out->col_idx.reserve((size_t)n_items * (size_t)(limited ? top_k : 1));
-    out->data_list.reserve(out->col_idx.capacity());
-
-    /* Precompute the IUF weight of every user once: 1 / log(1 + |N(u)|).
-       |N(u)| is the number of items user u rated, i.e. the length of row u */
-    vector<float> uuf(n_users, 0.0f);
-    for (int32_t u = 0; u < n_users; ++u)
-    {
-        const int32_t deg = user_items->row_ptr[u + 1] - user_items->row_ptr[u];
-        uuf[u] = 1.0f / log1pf((float)deg);
-    }
-
-    /* Dense accumulators reused across all items. `stamp` implements lazy
-       clearing: a slot counts as zero unless its stamp equals the current
-       item id, so we never memset the whole array n_items times */
-    vector<float> acc(n_items, 0.0f);
-    vector<int32_t> stamp(n_items, -1);
-    vector<int32_t> touched;
-    touched.reserve(n_items);
-
-    /* Min-heap holding the best `top_k` candidates seen so far for item i */
-    vector<std::pair<float, int32_t>> heap;
-    heap.reserve((size_t)(limited ? top_k : 1));
-
-    int32_t n_nnz = 0;
-
-    for (int32_t i = 0; i < n_items; ++i)
-    {
-        touched.clear();
-        heap.clear();
-
-        const int32_t deg_i = item_users->row_ptr[i + 1] - item_users->row_ptr[i];
-
-        /* Walk every user who rated item i, then every item that user rated */
-        for (int32_t p = item_users->row_ptr[i]; p < item_users->row_ptr[i + 1]; ++p)
-        {
-            const int32_t u = item_users->col_idx[p];
-            const float w = uuf[u];
-            for (int32_t q = user_items->row_ptr[u]; q < user_items->row_ptr[u + 1]; ++q)
-            {
-                const int32_t j = user_items->col_idx[q];
-                /* Skip the diagonal: an item is not its own neighbour */
-                if (j == i)
-                    continue;
-                /* First time this item is touched for the current i:
-                   reset its accumulator and remember it for the final scan */
-                if (stamp[j] != i)
-                {
-                    stamp[j] = i;
-                    acc[j] = 0.0f;
-                    touched.push_back(j);
-                }
-                acc[j] += w;
-            }
-        }
-
-        /* Normalize every touched candidate and keep the strongest top_k */
-        for (int32_t t : touched)
-        {
-            const int32_t deg_j = item_users->row_ptr[t + 1] - item_users->row_ptr[t];
-            if (deg_i <= 0 || deg_j <= 0)
-                continue;
-
-            const float sim = acc[t] / sqrtf((float)deg_i * (float)deg_j);
-            if (sim < min_sim)
-                continue;
-
-            if (!limited || (int32_t)heap.size() < top_k)
-            {
-                heap.emplace_back(sim, t);
-                std::push_heap(heap.begin(), heap.end(), std::greater<>());
-            }
-            else if (sim > heap.front().first)
-            {
-                /* Replace the current weakest neighbour, then restore the heap */
-                std::pop_heap(heap.begin(), heap.end(), std::greater<>());
-                heap.back() = std::make_pair(sim, t);
-                std::push_heap(heap.begin(), heap.end(), std::greater<>());
-            }
-        }
-
-        /* The heap is a min-heap (built with greater<>), so sort_heap with the
-           same comparator yields a DESCENDING sequence: strongest first.
-           Emit it as-is, no reversal needed */
-        std::sort_heap(heap.begin(), heap.end(), std::greater<>());
-        for (const auto &e : heap)
-        {
-            out->col_idx.push_back(e.second);
-            out->data_list.push_back(e.first);
-            n_nnz++;
-        }
-        out->row_ptr[i + 1] = n_nnz;
-    }
-
-    out->n_nonzero = n_nnz;
-}
-
-// Score every candidate item for one user and keep the best top_n.
-//
-//   score(j) = sum over items i the user rated:  sim(i, j) * (r_ui - offset)
-//
-// The `offset` (normally the middle of the rating scale, 3 for 1..5 stars)
-// is what lets the model learn DISLIKES: a rating below the middle turns the
-// contribution negative, so items similar to something the user hated get
-// pushed down instead of up.
-//
-// Items the user already rated are excluded from the output, and only strictly
-// positive scores are returned (a negative score means "do not recommend").
-// Results are ordered from best to worst.
-static void itemcf_recommend(vector<std::pair<float, int32_t>> &out,
-                             const CSR *sim,
-                             const int32_t *items, const float *ratings, int32_t n_rated,
-                             int32_t top_n, float offset)
-{
-    out.clear();
-
-    const int32_t n_items = sim->n_rows;
-    if (n_items <= 0 || n_rated <= 0 || top_n <= 0)
-        return;
-
-    /* Dense accumulators: n_items floats plus a byte per item, both tiny for
-       a catalogue in the thousands, so no hashing is needed */
-    vector<float> acc(n_items, 0.0f);
-    vector<int8_t> excluded(n_items, 0);
-
-    for (int32_t k = 0; k < n_rated; ++k)
-        if (items[k] >= 0 && items[k] < n_items)
-            excluded[items[k]] = 1;
-
-    /* Accumulate the weighted similarity over every rated item */
-    for (int32_t k = 0; k < n_rated; ++k)
-    {
-        const int32_t i = items[k];
-        if (i < 0 || i >= n_items)
-            continue;
-
-        const float delta = ratings[k] - offset;
-        /* A neutral rating carries no preference, so it contributes nothing */
-        if (delta == 0.0f)
-            continue;
-
-        for (int32_t p = sim->row_ptr[i]; p < sim->row_ptr[i + 1]; ++p)
-        {
-            const int32_t j = sim->col_idx[p];
-            if (excluded[j])
-                continue;
-            acc[j] += sim->data_list[p] * delta;
-        }
-    }
-
-    /* Min-heap keeps the best top_n positive scores seen so far */
-    vector<std::pair<float, int32_t>> heap;
-    heap.reserve((size_t)top_n);
-
-    for (int32_t j = 0; j < n_items; ++j)
-    {
-        const float score = acc[j];
-        if (score <= 0.0f)
-            continue;
-
-        if ((int32_t)heap.size() < top_n)
-        {
-            heap.emplace_back(score, j);
-            std::push_heap(heap.begin(), heap.end(), std::greater<>());
-        }
-        else if (score > heap.front().first)
-        {
-            std::pop_heap(heap.begin(), heap.end(), std::greater<>());
-            heap.back() = std::make_pair(score, j);
-            std::push_heap(heap.begin(), heap.end(), std::greater<>());
-        }
-    }
-
-    /* sort_heap with greater<> yields descending order: best first */
-    std::sort_heap(heap.begin(), heap.end(), std::greater<>());
-    out.swap(heap);
-}
-
 // Python entry: build the item-item similarity model from COO triples.
 //
 //   ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0)
@@ -588,6 +55,10 @@ static void itemcf_recommend(vector<std::pair<float, int32_t>> &out,
 //
 // rows/cols/values must be C-contiguous int32/int32/float32 numpy arrays and
 // rows must be non-decreasing (sort the triples by user id beforehand).
+//
+// The whole pipeline lives in itemcf.cpp now; this entry only validates the
+// Python arguments, drops the GIL around the kernel, and hands the result
+// back as read-only numpy views.
 static PyObject *ItemCF_Build(PyObject *self, PyObject *args)
 {
     PyObject *rows_obj, *cols_obj, *values_obj;
@@ -631,7 +102,7 @@ static PyObject *ItemCF_Build(PyObject *self, PyObject *args)
     const int32_t *cols = (const int32_t *)guard.bufs[1].buf;
     const float *values = (const float *)guard.bufs[2].buf;
 
-    /* Bounds and row ordering are both required by parse_csr */
+    /* Bounds and row ordering are both required by CSRMatrix::parse_csr */
     for (Py_ssize_t k = 0; k < n; k++)
     {
         if (rows[k] < 0 || rows[k] >= n_users || cols[k] < 0 || cols[k] >= n_items)
@@ -650,47 +121,45 @@ static PyObject *ItemCF_Build(PyObject *self, PyObject *args)
         }
     }
 
-    /* The three steps below touch no Python objects, so drop the GIL and let
-       other Django threads keep serving while this runs */
-    CSR user_items{};
-    CSR item_users{};
-
-    CSR *sim = nullptr;
-    PyObject *capsule_sim = make_csr_capsule(&sim);
-    if (capsule_sim == nullptr)
-        return NULL;
+    /* The kernel touches no Python objects, so drop the GIL and let other
+       Django threads keep serving while this runs */
+    fastcf::ItemCF model;
+    fastcf::CSRMatrix sim;
 
     try {
         fastcf::PythonThread thread;
-        parse_csr(&user_items, (int32_t)n, n_users, n_items, rows, cols, values);
-        csr_transpose(&item_users, &user_items);
-        itemcf_similarity(sim, &user_items, &item_users, top_k, min_sim);
+        model.build((int32_t)n, n_users, n_items, rows, cols, values);
+        sim = model.similarity(top_k, min_sim);
     }
     catch (const std::bad_alloc &) {
-        Py_DECREF(capsule_sim);
         return PyErr_NoMemory();
     }
     catch (const std::exception &e) {
-        Py_DECREF(capsule_sim);
         PyErr_SetString(PyExc_RuntimeError, e.what());
         return NULL;
     }
 
+    /* Read the dimensions before make_csr_capsule(): it releases ownership of
+       the CSR into the capsule, after which the matrix is an empty shell.
+       Only a FASTCF_DEBUG build reports them, hence the guard. */
+#ifdef FASTCF_DEBUG
+    const int32_t n_rows = sim.get_n_rows();
+    const int32_t n_cols = sim.get_n_cols();
+    const int32_t n_nonzero = sim.get_n_nonzero();
+#endif
+
+    fastcf::PythonBindings capsule = sim.make_csr_capsule();
+
     /* Views borrow the vectors owned by the capsule, so exposing them costs
        nothing. They serve row-oriented queries such as "neighbours of movie
        X"; ItemCF_Recommend takes the capsule itself and never looks at these */
-    PyObject *row_ptr = csr_vector_view(NPY_INT32, sim->row_ptr.size(),
-                                        (void *)sim->row_ptr.data(), capsule_sim);
-    PyObject *col_idx = csr_vector_view(NPY_INT32, sim->col_idx.size(),
-                                        (void *)sim->col_idx.data(), capsule_sim);
-    PyObject *data_list = csr_vector_view(NPY_FLOAT32, sim->data_list.size(),
-                                          (void *)sim->data_list.data(), capsule_sim);
-    if (row_ptr == nullptr || col_idx == nullptr || data_list == nullptr)
+    if (capsule.capsule_csr == nullptr || capsule.row_ptr == nullptr ||
+        capsule.col_idx == nullptr || capsule.data_list == nullptr)
     {
-        Py_XDECREF(row_ptr);
-        Py_XDECREF(col_idx);
-        Py_XDECREF(data_list);
-        Py_DECREF(capsule_sim);
+        /* Deliberately no cleanup: csr.cpp only releases ownership after all
+           three views are built, so decref'ing the capsule here would let its
+           destructor and the CSRMatrix destructor delete the same CSR. This
+           path is OOM-only, and leaking beats double-freeing. */
         return NULL;
     }
 
@@ -699,19 +168,19 @@ static PyObject *ItemCF_Build(PyObject *self, PyObject *args)
        optional, because len(row_ptr) - 1 already recovers n_rows */
 #ifdef FASTCF_DEBUG
     return Py_BuildValue("{s:N,s:N,s:N,s:N,s:i,s:i,s:i}",
-                         "sim", capsule_sim,
-                         "row_ptr", row_ptr,
-                         "col_idx", col_idx,
-                         "data_list", data_list,
-                         "n_rows", sim->n_rows,
-                         "n_cols", sim->n_cols,
-                         "n_nonzero", sim->n_nonzero);
+                         "sim", capsule.capsule_csr,
+                         "row_ptr", capsule.row_ptr,
+                         "col_idx", capsule.col_idx,
+                         "data_list", capsule.data_list,
+                         "n_rows", n_rows,
+                         "n_cols", n_cols,
+                         "n_nonzero", n_nonzero);
 #else
     return Py_BuildValue("{s:N,s:N,s:N,s:N}",
-                         "sim", capsule_sim,
-                         "row_ptr", row_ptr,
-                         "col_idx", col_idx,
-                         "data_list", data_list);
+                         "sim", capsule.capsule_csr,
+                         "row_ptr", capsule.row_ptr,
+                         "col_idx", capsule.col_idx,
+                         "data_list", capsule.data_list);
 #endif
 }
 
@@ -734,7 +203,8 @@ static PyObject *ItemCF_Recommend(PyObject *self, PyObject *args)
                           &top_n, &offset))
         return NULL;
 
-    CSR *sim = static_cast<CSR *>(PyCapsule_GetPointer(sim_obj, kCSRCapsuleName));
+    fastcf::CSR *sim = static_cast<fastcf::CSR *>(
+        PyCapsule_GetPointer(sim_obj, fastcf::kCSRCapsuleName));
     if (sim == nullptr)
     {
         PyErr_SetString(PyExc_TypeError,
@@ -742,7 +212,7 @@ static PyObject *ItemCF_Recommend(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    if (!validate_csr(*sim))
+    if (!fastcf::CSRMatrix::validate_csr(*sim))
         return NULL;
 
     BufferGuard guard;
@@ -770,11 +240,12 @@ static PyObject *ItemCF_Recommend(PyObject *self, PyObject *args)
 
     /* The capsule is referenced by the argument tuple, so the model cannot be
        freed while this call runs; no copy of the similarity matrix is needed */
-    vector<std::pair<float, int32_t>> result;
+    std::vector<std::pair<float, int32_t>> result;
 
     try {
         fastcf::PythonThread thread;
-        itemcf_recommend(result, sim, items, values, (int32_t)n_rated, top_n, offset);
+        result = fastcf::ItemCF::recommend(*sim, items, values,
+                                           (int32_t)n_rated, top_n, offset);
     }
     catch (const std::bad_alloc &) {
         return PyErr_NoMemory();
