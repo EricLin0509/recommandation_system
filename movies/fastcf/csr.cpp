@@ -5,7 +5,7 @@
 
 namespace fastcf {
 
-// Compressed CSR: rows that never appear csr the COO input are dropped and the
+// Compressed CSR: rows that never appear in the COO input are dropped and the
 // remaining ones are renumbered 0 .. n_rows-1. `row_ids` stores the original
 // row id of every compact row, which keeps the layout invertible: original
 // row id = row_ids[compact_row]. row_ptr therefore has length n_rows + 1
@@ -39,7 +39,7 @@ void CSRMatrix::parse_compressed_csr(
     for (int32_t i = 0; i < n_coo; i++)
     {
         /* A new original row starts here: remember its id and record where
-           its data begins csr the compact layout */
+           its data begins in the compact layout */
         if (rows[i] != curr_row)
         {
             curr_row = rows[i];
@@ -120,7 +120,7 @@ void CSRMatrix::parse_csr(
 }
 
 #ifdef FASTCF_DEBUG
-/* Validate the structural invariants of a CSR that already lives csr C memory.
+/* Validate the structural invariants of a CSR that already lives in C memory.
    A model can only be reached through the capsule produced by ItemCF_Build,
    so the layout should always be consistent; the check stays because a bad
    capsule must not turn into an out-of-bounds read inside itemcf_recommend */
@@ -166,6 +166,13 @@ bool CSRMatrix::validate_csr(const CSR &m)
 }
 #endif
 
+/* Swap rows and columns: a matrix stored as user -> items becomes
+   item -> users, so "who rated movie i" turns into row i and can be walked
+   with a plain CSR loop. The value written into the transposed col_idx is the
+   original row id: the standard layout's row index already is that id, while a
+   compact layout has to be mapped back through row_ids. Skipping that mapping
+   would leave the two matrices in different id spaces and silently mis-index
+   any table sized by the original user count. */
 CSRMatrix CSRMatrix::csr_transpose()
 {
     if (csr == nullptr)
@@ -197,14 +204,19 @@ CSRMatrix CSRMatrix::csr_transpose()
 
     /* Pass 3: scatter every entry into its transposed slot. cursor tracks the
        next free position inside each row, because row_ptr itself is the final
-       result and must not be modified while filling */
+       result and must not be modified while filling. The value written is the
+       original row id, not the compact one: see the note above csr_transpose.
+       Note also that out->n_cols still counts the compact rows, so a compact
+       input yields a transposed matrix whose column ids may exceed n_cols;
+       callers that index the original id space must carry that count. */
     vector<int32_t> cursor(out->row_ptr.begin(), out->row_ptr.end() - 1);
     for (int32_t u = 0; u < csr->n_rows; u++)
     {
+        const int32_t orig_u = csr->row_ids.empty() ? u : csr->row_ids[u];
         for (int32_t p = csr->row_ptr[u]; p < csr->row_ptr[u + 1]; p++)
         {
             int32_t pos = cursor[csr->col_idx[p]]++;
-            out->col_idx[pos] = u;
+            out->col_idx[pos] = orig_u;
             out->data_list[pos] = csr->data_list[p];
         }
     }
@@ -235,7 +247,7 @@ PyObject *CSRMatrix::csr_vector_view(int typenum, PyObject *base, CSRVectorType 
             data = csr->data_list.data();
             break;
         default:
-            std::cerr << "Invalid CSRVectorType" << std::endl;
+            std::cerr << "Invalid CSRVectorType\n";
             return nullptr;
     }
 

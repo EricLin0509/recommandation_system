@@ -543,6 +543,15 @@ Pass 3  回填：cursor[col]++ 定位，写入 col_idx = 原行号
 
 **`cursor` 是必需的**：`row_ptr` 是最终结果，不能边填边改，所以拷一份当写指针。
 
+**写入的是原始行号，不是紧凑行号**：Pass 3 取的是原矩阵的行下标。标准布局下行下标就是原始 ID，可以直接写；压缩布局下行下标是 `0..n_rows-1` 的紧凑编号，必须经 `row_ids` 映射回去：
+
+```cpp
+const int32_t orig_u = csr->row_ids.empty() ? u : csr->row_ids[u];
+out->col_idx[pos] = orig_u;
+```
+
+否则转置后的 `col_idx` 存的是紧凑编号，而下游按原始用户下标查权重表时全部错位——两张矩阵落在了不同的 ID 空间。
+
 ### 转置会"排序"行内元素
 
 Pass 3 按原行号**升序**遍历，所以转置后每行的元素按（转置后的列号）升序排列：
@@ -572,7 +581,7 @@ main.cpp
 ├── validate_csr             CSR 不变式校验（供推荐入口使用）
 ├── csr_capsule              CSR → PyCapsule，交给 Python 保管
 ├── csr_vector_view          CSR 向量 → 零拷贝只读 numpy 视图（持有胶囊）
-├── csr_transpose            三遍扫描转置
+├── csr_transpose            三遍扫描转置（压缩布局经 row_ids 映射回原始行号）
 ├── itemcf_similarity        共现计数 + 余弦归一化 + top_k 截断
 ├── itemcf_recommend         单用户打分 + TopN 截断
 ├── ItemCF_Build             Python 入口：建模型
@@ -788,19 +797,22 @@ if (n_coo > 0 && (rows == nullptr || cols == nullptr || values == nullptr))
 
 `ratings.dat` 里 user 是 `1..6040`、movie 是 `1..3952`。喂给 `ItemCF_Build` 前必须 `- 1`，否则被边界校验拦下。
 
-### 6. 压缩 CSR 转置需要 row_ids 映射
+### 6. 压缩 CSR 转置必须映射回原始行号
+
+转置写进 `col_idx` 的是"原矩阵的行号"。标准布局里行下标就是原始 ID，可以直接用；压缩布局里行下标是 `0..n_rows-1` 的紧凑编号，必须经 `row_ids` 映射：
 
 ```cpp
-out->col_idx[pos] = u;      // u 是紧凑行号，不是原始 user_id
+// ✗ 错误：写进去的是紧凑行号
+out->col_idx[pos] = u;
+
+// ✓ 正确：压缩布局映射回原始 ID，标准布局直接用行下标
+const int32_t orig_u = csr->row_ids.empty() ? u : csr->row_ids[u];
+out->col_idx[pos] = orig_u;
 ```
 
-标准 CSR 里 `u` 就是原始 ID，没问题。压缩 CSR 里 `u` 是 `0..n_rows-1`，必须映射：
+这个洞是压缩布局自己引入的：`row_ids` 只有 `parse_compressed_csr` 会填，转置若不读它，`item_users` 的 `col_idx` 就会变成紧凑编号，而权重表 `uuf` 仍按原始用户下标索引——两边错位且不报错。
 
-```cpp
-out->col_idx[pos] = in->row_ids.empty() ? u : in->row_ids[u];
-```
-
-当前实现**未做此映射**（注释中标注 `row_ids is not carried over`）。只用标准 CSR 时无影响。
+**当前实现已修复**（`csr_transpose` 的 Pass 3）。仍有一个未修的维度细节：转置后 `out->n_cols` 等于输入的紧凑行数，而 `col_idx` 里存的是原始 ID，可能大于该值。只用标准布局时两者一致；暴露 `layout="compressed"` 之前，需要让 `CSR` 额外记住原始行数。
 
 ---
 
@@ -812,7 +824,7 @@ out->col_idx[pos] = in->row_ids.empty() ? u : in->row_ids[u];
 |---|---|
 | `parse_csr` | COO → 标准 CSR |
 | `parse_compressed_csr` | COO → 压缩 CSR（含 `row_ids`） |
-| `csr_transpose` | 三遍扫描转置 |
+| `csr_transpose` | 三遍扫描转置（压缩布局经 `row_ids` 映射回原始行号） |
 | `itemcf_similarity` | 相似度计算 |
 | `itemcf_recommend` | 单用户打分与 TopN 截断 |
 | `ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0)` | Python 入口，一次调用完成 COO → CSR → 转置 → 相似度，返回 `{sim, row_ptr, col_idx, data_list}`，三个数组是胶囊所持有内存的只读视图；`FASTCF_DEBUG` 构建额外返回 `n_rows`、`n_cols`、`n_nonzero` |

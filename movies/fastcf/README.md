@@ -543,6 +543,15 @@ Pass 3  scatter:    cursor[col]++ for the slot, write col_idx = original row
 
 **`cursor` is mandatory**: `row_ptr` is the final result and must not be mutated while filling, so a copy serves as the write pointer.
 
+**The value written is the original row id, not the compact one**: Pass 3 reads the source row index. In the standard layout that index already is the original id, so it can be written as is; in the compact layout it is a `0..n_rows-1` renumbering and has to be mapped back through `row_ids`:
+
+```cpp
+const int32_t orig_u = csr->row_ids.empty() ? u : csr->row_ids[u];
+out->col_idx[pos] = orig_u;
+```
+
+Without the mapping the transposed `col_idx` would hold compact indices while downstream lookups index the weight table by the original user id — every entry shifts and nothing reports an error, because the two matrices would sit in different id spaces.
+
 ### Transposition "Sorts" Elements Within a Row
 
 Pass 3 walks original row indices in **ascending** order, so after transposition each row's elements are ascending by (transposed) column index:
@@ -572,7 +581,7 @@ main.cpp
 ├── validate_csr             CSR invariant checks (used by the recommend entry)
 ├── csr_capsule              CSR → PyCapsule, handed to Python for safekeeping
 ├── csr_vector_view          CSR vector → zero-copy read-only numpy view (holds the capsule)
-├── csr_transpose            three-pass transposition
+├── csr_transpose            three-pass transposition (maps back through row_ids for the compact layout)
 ├── itemcf_similarity        co-occurrence counting + cosine normalisation + top_k truncation
 ├── itemcf_recommend         per-user scoring + TopN truncation
 ├── ItemCF_Build             Python entry: build the model
@@ -788,19 +797,22 @@ Use `PyBUF_C_CONTIGUOUS | PyBUF_FORMAT` instead.
 
 In `ratings.dat` users are `1..6040` and movies are `1..3952`. They must be decremented before feeding `ItemCF_Build`, otherwise the bounds check rejects them.
 
-### 6. Compressed CSR Transposition Needs the row_ids Mapping
+### 6. Compressed CSR Transposition Must Map Back to the Original Row Id
+
+Transposition writes the "original row index" into `col_idx`. In the standard layout the row index already is the original id, so it can be used directly; in the compact layout it is a `0..n_rows-1` renumbering and must go through `row_ids`:
 
 ```cpp
-out->col_idx[pos] = u;      // u is a compact row index, not the original user_id
+// ✗ wrong: writes the compact row index
+out->col_idx[pos] = u;
+
+// ✓ right: map back in the compact layout, use the index as is in the standard one
+const int32_t orig_u = csr->row_ids.empty() ? u : csr->row_ids[u];
+out->col_idx[pos] = orig_u;
 ```
 
-In standard CSR `u` is the original id, so it is fine. In compressed CSR `u` is `0..n_rows-1` and must be mapped:
+This hole was introduced by the compact layout itself: only `parse_compressed_csr` fills `row_ids`, so a transpose that ignores it turns `item_users`' `col_idx` into compact indices while the weight table `uuf` is still indexed by original user id — both sides shift and nothing reports an error.
 
-```cpp
-out->col_idx[pos] = in->row_ids.empty() ? u : in->row_ids[u];
-```
-
-The current implementation **does not perform this mapping** (marked `row_ids is not carried over` in the comments). It has no effect as long as only the standard layout is used.
+**The current implementation performs this mapping** (Pass 3 of `csr_transpose`). One dimension detail remains unfixed: after transposition `out->n_cols` equals the input's compact row count, while `col_idx` holds original ids that may exceed it. Both agree as long as only the standard layout is used; before exposing `layout="compressed"`, `CSR` needs to remember the original row count.
 
 ---
 
@@ -812,7 +824,7 @@ The current implementation **does not perform this mapping** (marked `row_ids is
 |---|---|
 | `parse_csr` | COO → standard CSR |
 | `parse_compressed_csr` | COO → compressed CSR (with `row_ids`) |
-| `csr_transpose` | Three-pass transposition |
+| `csr_transpose` | Three-pass transposition (maps back through `row_ids` for the compact layout) |
 | `itemcf_similarity` | Similarity computation |
 | `itemcf_recommend` | Per-user scoring and TopN truncation |
 | `ItemCF_Build(rows, cols, values, n_users, n_items, top_k, min_sim=0.0)` | Python entry, one call for COO → CSR → transpose → similarity; returns `{sim, row_ptr, col_idx, data_list}`, where the three arrays are read-only views of the memory owned by the capsule; a `FASTCF_DEBUG` build also returns `n_rows`, `n_cols` and `n_nonzero` |
