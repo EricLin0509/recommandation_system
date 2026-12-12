@@ -150,6 +150,10 @@ class Review(models.Model):
     rating = models.PositiveSmallIntegerField(verbose_name="评分")
     comment = models.CharField(max_length=200, blank=True, verbose_name="短评")
     created_at = models.DateTimeField(auto_now_add=True, db_index=True, verbose_name="提交时间")
+    # auto_now 每次 save 都会刷新，所以 update_or_create 覆盖已有评价时这个
+    # 时间会跟着变；created_at 是 auto_now_add，永远停在首次提交那一刻。
+    # 页面显示的是 updated_at，否则"更新评价"后时间列纹丝不动，看起来像没生效。
+    updated_at = models.DateTimeField(auto_now=True, db_index=True, verbose_name="更新时间")
 
     class Meta:
         db_table = "movies_review"

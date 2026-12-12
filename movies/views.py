@@ -2,6 +2,7 @@ from datetime import datetime, timezone as dt_timezone
 
 from django.contrib import messages
 from django.core.paginator import Paginator
+from django.db.models import Exists, OuterRef
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.timezone import localtime
 from django.views.decorators.http import require_POST
@@ -30,6 +31,29 @@ def _current_user_id(request):
     return DEMO_USER_ID
 
 
+def _rating_stats():
+    """首页统计口径：数据集评分与本站评价合并计数，同一 (user, movie) 只算一条。
+
+    合并规则和详情页 _merged_stats、建模侧 _apply_reviews 保持一致：站点评价
+    覆盖数据集评分。所以覆盖已有评分时总数不变、全新用户首次评价时总数加一，
+    这是"评分条数"该有的语义，而不是两张表直接相加（那会把覆盖关系算成两条）。
+
+    同时返回本站评价条数，因为覆盖式提交不会改动总数，只有这个数字能让
+    用户看到自己刚提交的那条确实落库了。
+    """
+    dataset = Rating.objects.count()
+    site = Review.objects.annotate(
+        in_dataset=Exists(
+            Rating.objects.filter(
+                user_id=OuterRef("user_id"), movie_id=OuterRef("movie_id")
+            )
+        )
+    )
+    site_total = site.count()
+    site_new = site.filter(in_dataset=False).count()
+    return dataset + site_new, site_total
+
+
 def home(request):
     base = Movie.objects.filter(rating_count__gte=MIN_RATINGS).prefetch_related("genres")
     popular = base.order_by("-rating_count")[:POPULAR_LIMIT]
@@ -46,6 +70,8 @@ def home(request):
     if personalized_fallback:
         personalized = recommender.popular_movies(top_n=SIMILAR_LIMIT)
 
+    rating_total, review_total = _rating_stats()
+
     context = {
         "popular": popular,
         "top_rated": top_rated,
@@ -54,7 +80,8 @@ def home(request):
         "personalized_fallback": personalized_fallback,
         "user_id": user_id,
         "movie_total": Movie.objects.count(),
-        "rating_total": Rating.objects.count(),
+        "rating_total": rating_total,
+        "review_total": review_total,
         "user_total": MlUser.objects.count(),
     }
     return render(request, "movies/home.html", context)
@@ -148,9 +175,9 @@ def _recent_activity(movie, limit=10):
         entries.append(
             (rating.timestamp, rating.user_id, rating.rating, "数据集")
         )
-    for review in movie.reviews.order_by("-created_at")[:limit]:
+    for review in movie.reviews.order_by("-updated_at")[:limit]:
         entries.append(
-            (review.created_at.timestamp(), review.user_id, review.rating, "本站")
+            (review.updated_at.timestamp(), review.user_id, review.rating, "本站")
         )
 
     entries.sort(key=lambda item: item[0], reverse=True)
@@ -211,7 +238,7 @@ def _detail_context(movie, user_id, form=None):
         "similar_fallback": similar_fallback,
         "form": form,
         "my_review": my_review,
-        "reviews": movie.reviews.order_by("-created_at")[:REVIEW_LIMIT],
+        "reviews": movie.reviews.order_by("-updated_at")[:REVIEW_LIMIT],
         "review_user_id": user_id,
     }
 
