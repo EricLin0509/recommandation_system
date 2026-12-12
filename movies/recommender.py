@@ -33,7 +33,16 @@ RATING_OFFSET = 3.0
 
 # Returned by every public helper: the Movie row plus the score that put it
 # there, so a template can show why the item was recommended.
-Recommendation = namedtuple("Recommendation", "movie score")
+#
+# `basis_*` describes the single neighbour that contributed most to the score:
+# the movie the user rated, that rating, and the similarity between the two.
+# Only recommend_for_user fills them in; similar_movies and popular_movies
+# have no user vector to point at, so they keep the defaults.
+Recommendation = namedtuple(
+    "Recommendation",
+    "movie score basis_movie basis_rating basis_sim",
+    defaults=(None, None, None),
+)
 
 # The model is read-only once built, therefore it can be shared between
 # threads without a lock; only the build itself needs one.
@@ -239,11 +248,63 @@ def recommend_for_user(user_id, top_n=10):
 
     movie_ids = [index + 1 for index, _ in pairs]
     lookup = _movies_by_id(movie_ids)
-    return [
-        Recommendation(lookup[index + 1], score)
-        for index, score in pairs
-        if index + 1 in lookup
-    ]
+    explanations = _explanations(model, items, values, {index for index, _ in pairs})
+    basis_lookup = _movies_by_id([basis + 1 for basis, _, _ in explanations.values()])
+
+    results = []
+    for index, score in pairs:
+        movie = lookup.get(index + 1)
+        if movie is None:
+            continue
+        basis, rating, sim = explanations.get(index, (None, None, None))
+        results.append(
+            Recommendation(
+                movie,
+                score,
+                basis_lookup.get(basis + 1) if basis is not None else None,
+                rating,
+                sim,
+            )
+        )
+    return results
+
+
+def _explanations(model, items, values, wanted):
+    """Find, for each wanted item, the rated movie that contributed most.
+
+    The kernel computes score(j) = sum over rated i of sim(i, j) * (rating_i - 3).
+    This replays the same arithmetic but keeps only the largest term per item,
+    which is exactly what "because you rated X" has to name.
+
+    It walks the rated rows rather than the recommended rows on purpose: the
+    matrix keeps only the top_k neighbours per row, so sim(i, j) and sim(j, i)
+    can disagree about being stored, and only the former is what the kernel
+    actually summed.
+
+    Returns {item index: (basis movie index, basis rating, similarity)}.
+    """
+    best = {}
+    for k in range(len(items)):
+        index = int(items[k])
+        rating = float(values[k])
+        delta = rating - RATING_OFFSET
+        # A neutral or disliked rating never explains a positive score
+        if delta <= 0.0:
+            continue
+
+        start = int(model.row_ptr[index])
+        end = int(model.row_ptr[index + 1])
+        for p in range(start, end):
+            neighbour = int(model.col_idx[p])
+            if neighbour not in wanted:
+                continue
+            sim = float(model.data_list[p])
+            contribution = sim * delta
+            current = best.get(neighbour)
+            if current is None or contribution > current[3]:
+                best[neighbour] = (index, rating, sim, contribution)
+
+    return {index: (basis, rating, sim) for index, (basis, rating, sim, _) in best.items()}
 
 
 def _user_vector(user_id):

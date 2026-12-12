@@ -33,6 +33,9 @@
                 <div class="movie-title">{{ item.movie.title }}</div>
                 <div class="movie-meta">{{ item.movie.year|default:"年份未知" }} · {{ item.movie.genre_text }}</div>
                 <div class="movie-score"><span class="star-glyph">★</span> 推荐分 {{ item.score|floatformat:2 }} · 评分 {{ item.movie.rating_avg|floatformat:1 }}</div>
+                {% if item.basis_movie %}
+                <div class="movie-reason">因为你给《{{ item.basis_movie.title }}》打了 {{ item.basis_rating|floatformat:0 }} 星 · 相似度 {% widthratio item.basis_sim 1 100 %}%</div>
+                {% endif %}
             </div>
         </a>
         {% empty %}

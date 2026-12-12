@@ -517,6 +517,18 @@ a {
     color: var(--ink-soft);
 }
 
+/* 推荐理由：比评分弱一档的字号和颜色，避免和上面的分数抢注意力 */
+.movie-reason {
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--ink-faint);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+}
+
 .star-glyph {
     color: var(--star);
 }
