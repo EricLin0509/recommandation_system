@@ -70,6 +70,14 @@ DATABASES = {
     }
 }
 
+# books / movies 不维护迁移文件，表结构以现有数据库为准。
+# 置为 None 让 Django 把它们当作"无迁移应用"，模型状态直接取当前 models.py，
+# 于是 migrate 不会再报"模型有变更尚未写入迁移"。
+MIGRATION_MODULES = {
+    "books": None,
+    "movies": None,
+}
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
