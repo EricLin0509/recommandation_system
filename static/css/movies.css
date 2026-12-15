@@ -1158,6 +1158,43 @@ a {
     margin-right: 0;
 }
 
+/* ---------------- 空状态 / 我的推荐 / 用户档案 ---------------- */
+
+/* 搜索无结果时的提示面板：标题说明查了什么，提示给出下一步动作 */
+.empty-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink-soft);
+}
+
+.empty-hint {
+    margin: 6px 0 14px;
+    font-size: 12.5px;
+    color: var(--ink-faint);
+}
+
+/* 首页"为你推荐"下方的入口链接，指向我的推荐与用户档案 */
+.section-links {
+    display: flex;
+    gap: 16px;
+    margin: 0 0 14px;
+    font-size: 12.5px;
+}
+
+.section-links a {
+    color: var(--accent);
+}
+
+.section-links a:hover {
+    text-decoration: underline;
+}
+
+/* 类别名比"5 星"长，条形图的标签列要放宽，否则会被压成两行 */
+.bar-label-wide {
+    width: 96px;
+}
+
 /* ---------------- 响应式 ---------------- */
 
 @media (max-width: 1000px) {

@@ -51,7 +51,9 @@
     <div class="navbar-inner">
         <div class="nav-links">
             <a class="nav-link {% if request.path == '/' %}is-active{% endif %}" href="{% url 'home' %}">首页</a>
-            <a class="nav-link {% if request.path|slice:':8' == '/movies/' %}is-active{% endif %}" href="{% url 'movies:list' %}">电影列表</a>
+            <a class="nav-link {% if request.path == '/movies/me/' %}is-active{% endif %}" href="{% url 'movies:my_recommendations' %}">我的推荐</a>
+            <a class="nav-link {% if request.path|slice:':8' == '/movies/' and request.path != '/movies/me/' and request.path != '/movies/me/profile/' %}is-active{% endif %}" href="{% url 'movies:list' %}">电影列表</a>
+            <a class="nav-link {% if request.path == '/movies/me/profile/' %}is-active{% endif %}" href="{% url 'movies:user_profile' %}">用户档案</a>
             <a class="nav-link {% if request.path|slice:':9' == '/authors/' %}is-active{% endif %}" href="/authors/">作者列表</a>
             <a class="nav-link {% if request.path|slice:':7' == '/admin/' %}is-active{% endif %}" href="/admin/">后台管理</a>
         </div>

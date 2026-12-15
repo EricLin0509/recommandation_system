@@ -36,6 +36,7 @@
     {% endfor %}
 </div>
 
+{% if total %}
 <div class="table-card">
 <table class="data-table">
     <tr>
@@ -57,8 +58,6 @@
         <td class="cell-score"><span class="star-glyph">★</span>{{ movie.rating_avg|floatformat:2 }}</td>
         <td><a class="btn" href="{% url 'movies:detail' movie.movie_id %}">查看</a></td>
     </tr>
-    {% empty %}
-    <tr><td colspan="7" class="cell-empty">没有符合条件的电影</td></tr>
     {% endfor %}
 </table>
 </div>
@@ -83,4 +82,13 @@
         {% endif %}
     </div>
 </nav>
+{% else %}
+<div class="empty">
+    <p class="empty-title">
+        {% if keyword %}没有找到与「{{ keyword }}」匹配的电影{% else %}没有符合条件的电影{% endif %}
+    </p>
+    <p class="empty-hint">换个关键词再试，或者清除筛选后浏览全部电影</p>
+    <a class="btn" href="{% url 'movies:list' %}">清除筛选</a>
+</div>
+{% endif %}
 {% endblock content %}

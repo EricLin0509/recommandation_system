@@ -1,0 +1,130 @@
+{% extends 'base.html' %}
+
+{% block title %}用户 {{ user_id }} 的档案 - 电影推荐系统{% endblock %}
+
+{% block content %}
+<div class="list-head">
+    <h1>用户 {{ user_id }}</h1>
+    <span class="list-count">共 {{ total }} 条评分</span>
+</div>
+
+<form class="user-switch" method="get" action="{% url 'movies:user_profile' %}">
+    <label for="user-input">数据集用户 ID</label>
+    <input id="user-input" type="number" name="user" min="1" max="{{ user_total }}" value="{{ user_id }}">
+    <button type="submit" class="btn">切换用户</button>
+    <a class="btn" href="{% url 'movies:my_recommendations' %}">我的推荐</a>
+</form>
+
+<div class="detail-grid">
+    <div class="detail-panel">
+        <h2>用户信息</h2>
+        <div class="kv-row">
+            <span class="kv-key">用户 ID</span>
+            <span class="kv-value">{{ user.user_id }}</span>
+        </div>
+        <div class="kv-row">
+            <span class="kv-key">性别</span>
+            <span class="kv-value">{{ user.get_gender_display }}</span>
+        </div>
+        <div class="kv-row">
+            <span class="kv-key">年龄段</span>
+            <span class="kv-value">{{ user.get_age_display }}</span>
+        </div>
+        <div class="kv-row">
+            <span class="kv-key">职业</span>
+            <span class="kv-value">{{ user.get_occupation_display }}</span>
+        </div>
+        <div class="kv-row">
+            <span class="kv-key">邮编</span>
+            <span class="kv-value">{{ user.zip_code|default:"—" }}</span>
+        </div>
+    </div>
+
+    <div class="detail-panel">
+        <h2>评分概况</h2>
+        <div class="score-line">
+            <span class="score-big">{{ score_avg|floatformat:1 }}</span>
+            <span class="score-count">平均评分</span>
+        </div>
+        <div class="rating-stars" aria-label="平均 {{ score_avg|floatformat:1 }} 星">
+            <span class="stars-bg">★★★★★</span>
+            <span class="stars-fg" style="width: {{ star_pct }}%">★★★★★</span>
+        </div>
+        <p class="score-count">本站评价已覆盖数据集评分，同一部电影只算一条</p>
+        {% for bar in bars %}
+        <div class="bar-row">
+            <span class="bar-label">{{ bar.star }} 星</span>
+            <div class="bar-track"><div class="bar-fill" style="width: {{ bar.percent }}%"></div></div>
+            <span class="bar-value">{{ bar.count }} 条</span>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<section class="section">
+    <h2 class="section-title">偏好类别分布</h2>
+    <div class="detail-panel">
+        <p class="meta-note">按该用户评过的电影所属类别计数；一部电影可能同时计入多个类别，所以百分比以类别计数之和为分母</p>
+        {% for item in genres %}
+        <div class="bar-row">
+            <span class="bar-label bar-label-wide">{{ item.name }}</span>
+            <div class="bar-track"><div class="bar-fill" style="width: {{ item.percent }}%"></div></div>
+            <span class="bar-value">{{ item.count }} 部</span>
+        </div>
+        {% empty %}
+        <p class="empty">该用户还没有评分，暂无类别偏好</p>
+        {% endfor %}
+    </div>
+</section>
+
+<section class="section">
+    <h2 class="section-title">历史评分</h2>
+    <div class="table-card">
+    <table class="data-table">
+        <tr>
+            <th>电影</th>
+            <th>年份</th>
+            <th>类别</th>
+            <th>评分</th>
+            <th>来源</th>
+            <th>时间</th>
+        </tr>
+        {% for item in page %}
+        <tr>
+            <td><div class="cell-title"><a href="{% url 'movies:detail' item.movie.movie_id %}">{{ item.movie.title }}</a></div></td>
+            <td>{{ item.movie.year|default:"-" }}</td>
+            <td><span class="genre-badge">{{ item.movie.genre_text }}</span></td>
+            <td class="cell-score"><span class="star-glyph">★</span>{{ item.rating }}</td>
+            <td>{{ item.source }}</td>
+            <td>{{ item.when }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" class="cell-empty">该用户还没有评分记录</td></tr>
+        {% endfor %}
+    </table>
+    </div>
+
+    {% if page.paginator.num_pages > 1 %}
+    <nav class="pagination">
+        <span>第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+        <div class="pagination-pages">
+            {% if page.has_previous %}
+            <a class="page-arrow" href="{% querystring page=page.previous_page_number %}">上一页</a>
+            {% endif %}
+            {% for num in page_window %}
+            {% if num is None %}
+            <span class="page-num ellipsis">…</span>
+            {% elif num == page.number %}
+            <span class="page-num is-current">{{ num }}</span>
+            {% else %}
+            <a href="{% querystring page=num %}">{{ num }}</a>
+            {% endif %}
+            {% endfor %}
+            {% if page.has_next %}
+            <a class="page-arrow" href="{% querystring page=page.next_page_number %}">下一页</a>
+            {% endif %}
+        </div>
+    </nav>
+    {% endif %}
+</section>
+{% endblock content %}

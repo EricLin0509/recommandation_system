@@ -27,6 +27,10 @@
         根据用户 {{ user_id }} 的历史评分，经物品协同过滤算出的 {{ personalized|length }} 部最可能喜欢的电影
         {% endif %}
     </p>
+    <p class="section-links">
+        <a href="{% url 'movies:my_recommendations' %}?user={{ user_id }}">查看全部推荐 →</a>
+        <a href="{% url 'movies:user_profile' %}?user={{ user_id }}">用户档案 →</a>
+    </p>
     <div class="card-grid">
         {% for item in personalized %}
         <a class="movie-card" href="{% url 'movies:detail' item.movie.movie_id %}">

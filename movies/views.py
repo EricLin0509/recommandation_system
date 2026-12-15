@@ -22,6 +22,12 @@ DEMO_USER_ID = 1
 SESSION_USER_KEY = "dataset_user_id"
 REVIEW_LIMIT = 10
 
+# "我的推荐"页把首页那 8 条铺开成完整一页，20 条足够一屏半，
+# 再多就要分页了，而个性化列表分页的意义不大——前 20 名已经覆盖兴趣。
+MY_RECOMMEND_LIMIT = 20
+# 用户档案的历史评分可能上百条（ml-1m 人均 165 条），必须分页。
+PROFILE_PAGE_SIZE = 20
+
 
 def _current_user_id(request):
     """当前页面扮演的数据集用户，缺省取 DEMO_USER_ID。"""
@@ -29,6 +35,31 @@ def _current_user_id(request):
     if isinstance(raw, int) and raw > 0:
         return raw
     return DEMO_USER_ID
+
+
+def _requested_user_id(request):
+    """页面要展示的数据集用户：优先 ?user=，其次 session，最后 DEMO_USER_ID。
+
+    首页、我的推荐、用户档案三处都用这一套，切换用户时才会同步写回 session，
+    于是"在哪个用户身份下浏览"这件事在三个页面之间保持一致。
+    """
+    user_param = request.GET.get("user", "")
+    user_id = int(user_param) if user_param.isdigit() else _current_user_id(request)
+    if user_id <= 0:
+        user_id = DEMO_USER_ID
+    request.session[SESSION_USER_KEY] = user_id
+    return user_id
+
+
+def _when_text(timestamp):
+    """epoch 秒 → 本地时间字符串。
+
+    数据集评分存 BigInt 秒、本站评价存 aware datetime，两者都先折成 epoch 秒
+    再走这里，所以"最近评分"和"历史评分"两处的时间列格式一致。
+    """
+    return localtime(datetime.fromtimestamp(timestamp, dt_timezone.utc)).strftime(
+        "%Y-%m-%d %H:%M"
+    )
 
 
 def _rating_stats():
@@ -60,11 +91,7 @@ def home(request):
     top_rated = base.order_by("-rating_avg")[:POPULAR_LIMIT]
     latest = Rating.objects.select_related("movie").order_by("-timestamp")[:POPULAR_LIMIT]
 
-    user_param = request.GET.get("user", "")
-    user_id = int(user_param) if user_param.isdigit() else _current_user_id(request)
-    if user_id <= 0:
-        user_id = DEMO_USER_ID
-    request.session[SESSION_USER_KEY] = user_id
+    user_id = _requested_user_id(request)
     personalized = recommender.recommend_for_user(user_id, SIMILAR_LIMIT)
     personalized_fallback = not personalized
     if personalized_fallback:
@@ -186,9 +213,7 @@ def _recent_activity(movie, limit=10):
             "user_id": user_id,
             "rating": rating,
             "source": source,
-            "when": localtime(
-                datetime.fromtimestamp(ts, dt_timezone.utc)
-            ).strftime("%Y-%m-%d %H:%M"),
+            "when": _when_text(ts),
         }
         for ts, user_id, rating, source in entries[:limit]
     ]
@@ -286,3 +311,142 @@ def rate_movie(request, movie_id):
         "已提交对《%s》的 %d 星评价，推荐模型已按新评分重建" % (movie.title, rating),
     )
     return redirect("movies:detail", movie_id=movie.movie_id)
+
+
+def _user_entries(user_id):
+    """某位用户评过的电影，数据集评分与本站评价合并，本站评价覆盖同一部电影。
+
+    返回 {movie_id: {"rating": int, "ts": float, "source": str}}。ts 统一成
+    epoch 秒，因为 Rating 存 BigInt 时间戳、Review 存 datetime，要排序就得先
+    折成同一种标量。合并规则和建模侧 _apply_reviews 一致：同一 (user, movie)
+    以 Review 为准，所以覆盖已有评分时条目总数不变。
+    """
+    entries = {}
+    qs = Rating.objects.filter(user_id=user_id).values_list(
+        "movie_id", "rating", "timestamp"
+    )
+    for movie_id, rating, timestamp in qs.iterator():
+        entries[movie_id] = {
+            "rating": rating,
+            "ts": float(timestamp),
+            "source": "数据集",
+        }
+    qs = Review.objects.filter(user_id=user_id).values_list(
+        "movie_id", "rating", "updated_at"
+    )
+    for movie_id, rating, updated_at in qs.iterator():
+        entries[movie_id] = {
+            "rating": rating,
+            "ts": updated_at.timestamp(),
+            "source": "本站",
+        }
+    return entries
+
+
+def my_recommendations(request):
+    """我的推荐：首页那 8 条个性化结果铺开成完整一页。
+
+    首页每屏要塞四组内容，个性化只能给 8 条；独立成页之后可以给到 20 条，
+    并且带上"因为你给某部相似电影打了 X 星"的理由，冷启动时退回高分电影。
+    """
+    user_id = _requested_user_id(request)
+    recommendations = recommender.recommend_for_user(user_id, MY_RECOMMEND_LIMIT)
+    fallback = not recommendations
+    if fallback:
+        recommendations = recommender.popular_movies(top_n=MY_RECOMMEND_LIMIT)
+
+    context = {
+        "user_id": user_id,
+        "user_total": MlUser.objects.count(),
+        "recommendations": recommendations,
+        "fallback": fallback,
+        "rated_total": len(_user_entries(user_id)),
+    }
+    return render(request, "movies/my_recommendations.html", context)
+
+
+def user_profile(request):
+    """用户档案：数据集画像 + 历史评分 + 偏好类别分布。
+
+    三个统计都走 _user_entries，口径与详情页、建模侧一致——本站评价覆盖数据集
+    评分。类别分布按"该用户评过的电影属于哪些类别"计数，一部电影可能同时属于
+    多个类别，所以百分比以类别计数之和为分母，条条相加正好 100%。
+    """
+    user_id = _requested_user_id(request)
+    user = get_object_or_404(MlUser, pk=user_id)
+    entries = _user_entries(user_id)
+
+    total = len(entries)
+    counts = {}
+    for entry in entries.values():
+        counts[entry["rating"]] = counts.get(entry["rating"], 0) + 1
+    score_avg = (
+        round(sum(star * n for star, n in counts.items()) / total, 1) if total else 0.0
+    )
+    bars = [
+        {
+            "star": star,
+            "count": counts.get(star, 0),
+            "percent": round(counts.get(star, 0) * 100 / total, 1) if total else 0,
+        }
+        for star in range(5, 0, -1)
+    ]
+
+    movies = {
+        movie.movie_id: movie
+        for movie in Movie.objects.filter(movie_id__in=list(entries)).prefetch_related(
+            "genres"
+        )
+    }
+
+    genre_counts = {}
+    for movie in movies.values():
+        for genre in movie.genres.all():
+            genre_counts[genre.name] = genre_counts.get(genre.name, 0) + 1
+    genre_total = sum(genre_counts.values())
+    genres = [
+        {
+            "name": name,
+            "count": count,
+            "percent": round(count * 100 / genre_total, 1),
+        }
+        for name, count in sorted(
+            genre_counts.items(), key=lambda item: (-item[1], item[0])
+        )
+    ]
+
+    rows = sorted(
+        (
+            (entry["ts"], movie_id, entry)
+            for movie_id, entry in entries.items()
+            if movie_id in movies
+        ),
+        key=lambda row: row[0],
+        reverse=True,
+    )
+    history = [
+        {
+            "movie": movies[movie_id],
+            "rating": entry["rating"],
+            "source": entry["source"],
+            "when": _when_text(ts),
+        }
+        for ts, movie_id, entry in rows
+    ]
+
+    paginator = Paginator(history, PROFILE_PAGE_SIZE)
+    page = paginator.get_page(request.GET.get("page"))
+
+    context = {
+        "user": user,
+        "user_id": user_id,
+        "user_total": MlUser.objects.count(),
+        "total": total,
+        "score_avg": score_avg,
+        "star_pct": round(score_avg / 5 * 100, 1) if total else 0,
+        "bars": bars,
+        "genres": genres,
+        "page": page,
+        "page_window": _page_window(page),
+    }
+    return render(request, "movies/user_profile.html", context)

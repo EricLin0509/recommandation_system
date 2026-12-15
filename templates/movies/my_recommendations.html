@@ -1,0 +1,49 @@
+{% extends 'base.html' %}
+
+{% block title %}我的推荐 - 电影推荐系统{% endblock %}
+
+{% block content %}
+<div class="list-head">
+    <h1>我的推荐</h1>
+    <span class="list-count">用户 {{ user_id }} · {{ recommendations|length }} 部</span>
+</div>
+
+<form class="user-switch" method="get" action="{% url 'movies:my_recommendations' %}">
+    <label for="user-input">数据集用户 ID</label>
+    <input id="user-input" type="number" name="user" min="1" max="{{ user_total }}" value="{{ user_id }}">
+    <button type="submit" class="btn">切换用户</button>
+    <a class="btn" href="{% url 'movies:user_profile' %}">用户档案</a>
+</form>
+
+<p class="section-note">
+    {% if fallback %}
+    用户 {{ user_id }} 还没有评分记录，先按平均评分垫底；去任意电影详情页打几分，回来就会换成 ItemCF 结果
+    {% else %}
+    按用户 {{ user_id }} 的 {{ rated_total }} 条评分，经物品协同过滤算出最可能喜欢的 {{ recommendations|length }} 部电影
+    {% endif %}
+</p>
+
+<div class="card-grid">
+    {% for item in recommendations %}
+    <a class="movie-card" href="{% url 'movies:detail' item.movie.movie_id %}">
+        <div class="poster poster-md tone-{{ item.movie.poster_tone }}">{{ item.movie.poster_initial }}</div>
+        <div class="card-body">
+            <div class="movie-title">{{ item.movie.title }}</div>
+            <div class="movie-meta">{{ item.movie.year|default:"年份未知" }} · {{ item.movie.genre_text }}</div>
+            <div class="movie-score">
+                {% if fallback %}
+                <span class="star-glyph">★</span> 评分 {{ item.movie.rating_avg|floatformat:1 }} · {{ item.movie.rating_count }} 人
+                {% else %}
+                <span class="star-glyph">★</span> 推荐分 {{ item.score|floatformat:2 }} · 评分 {{ item.movie.rating_avg|floatformat:1 }}
+                {% endif %}
+            </div>
+            {% if item.basis_movie %}
+            <div class="movie-reason">因为你给《{{ item.basis_movie.title }}》打了 {{ item.basis_rating|floatformat:0 }} 星 · 相似度 {% widthratio item.basis_sim 1 100 %}%</div>
+            {% endif %}
+        </div>
+    </a>
+    {% empty %}
+    <p class="empty">暂无数据，请先执行导入命令</p>
+    {% endfor %}
+</div>
+{% endblock content %}

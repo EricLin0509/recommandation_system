@@ -17,7 +17,7 @@ from django.urls import reverse
 
 from movies import recommender, views
 from movies.models import Genre, MlUser, Movie, Rating, Review
-from movies.views import PAGE_SIZE, SESSION_USER_KEY
+from movies.views import PAGE_SIZE, PROFILE_PAGE_SIZE, SESSION_USER_KEY
 
 
 class MovieDataMixin:
@@ -333,3 +333,128 @@ class RateMovieTests(MovieDataMixin, TestCase):
 
     def test_get_is_not_allowed(self):
         self.assertEqual(self.client.get(self.rate_url()).status_code, 405)
+
+
+class MyRecommendationsPageTests(MovieDataMixin, TestCase):
+    """我的推荐页：个性化列表、冷启动回退、切换用户写回 session。"""
+
+    def setUp(self):
+        recommender.invalidate()
+        for mid in range(1, 4):
+            self.make_movie(
+                mid, "Popular %d" % mid, rating_avg=5.0 - mid * 0.1, rating_count=100 + mid
+            )
+        self.rate(1, Movie.objects.get(movie_id=1), 5)
+        self.rate(1, Movie.objects.get(movie_id=2), 4)
+        self.rate(2, Movie.objects.get(movie_id=1), 5)
+        self.rate(2, Movie.objects.get(movie_id=3), 4)
+        self.make_user(1)
+        self.make_user(2)
+
+    def tearDown(self):
+        recommender.invalidate()
+
+    def test_personalized_list_for_user_with_history(self):
+        response = self.client.get(reverse("movies:my_recommendations"), {"user": 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["fallback"])
+        self.assertEqual(
+            [item.movie.movie_id for item in response.context["recommendations"]], [3]
+        )
+        self.assertEqual(response.context["rated_total"], 2)
+
+    def test_cold_start_falls_back_to_popular(self):
+        response = self.client.get(reverse("movies:my_recommendations"), {"user": 9999})
+        self.assertTrue(response.context["fallback"])
+        self.assertEqual(len(response.context["recommendations"]), 3)
+
+    def test_user_switch_is_written_to_session(self):
+        self.client.get(reverse("movies:my_recommendations"), {"user": 2})
+        self.assertEqual(self.client.session[SESSION_USER_KEY], 2)
+
+
+class UserProfilePageTests(MovieDataMixin, TestCase):
+    """用户档案：评分概况、类别分布、历史评分与分页。"""
+
+    def setUp(self):
+        recommender.invalidate()
+        self.movies = {
+            1: self.make_movie(1, "Alpha Drama", rating_count=100, genres=["Drama"]),
+            2: self.make_movie(2, "Beta Comedy", rating_count=100, genres=["Comedy"]),
+            3: self.make_movie(
+                3, "Gamma Drama Comedy", rating_count=100, genres=["Drama", "Comedy"]
+            ),
+        }
+        self.make_user(1)
+        self.rate(1, self.movies[1], 5, timestamp=1000)
+        self.rate(1, self.movies[2], 4, timestamp=2000)
+        self.rate(1, self.movies[3], 3, timestamp=3000)
+
+    def tearDown(self):
+        recommender.invalidate()
+
+    def profile_url(self):
+        return reverse("movies:user_profile")
+
+    def test_rating_overview(self):
+        response = self.client.get(self.profile_url(), {"user": 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["total"], 3)
+        self.assertEqual(response.context["score_avg"], 4.0)
+        self.assertEqual(
+            [bar["count"] for bar in response.context["bars"]], [1, 1, 1, 0, 0]
+        )
+
+    def test_genre_distribution_counts_multi_genre_movies(self):
+        response = self.client.get(self.profile_url(), {"user": 1})
+        genres = {item["name"]: item for item in response.context["genres"]}
+        self.assertEqual(genres["Drama"]["count"], 2)
+        self.assertEqual(genres["Comedy"]["count"], 2)
+        self.assertEqual(genres["Drama"]["percent"], 50.0)
+
+    def test_history_is_sorted_by_time_desc(self):
+        response = self.client.get(self.profile_url(), {"user": 1})
+        ids = [item["movie"].movie_id for item in response.context["page"].object_list]
+        self.assertEqual(ids, [3, 2, 1])
+
+    def test_review_overrides_dataset_rating_without_adding_a_row(self):
+        Review.objects.create(user_id=1, movie=self.movies[1], rating=2)
+        response = self.client.get(self.profile_url(), {"user": 1})
+        self.assertEqual(response.context["total"], 3)
+        self.assertEqual(response.context["score_avg"], 3.0)
+        row = next(
+            item
+            for item in response.context["page"].object_list
+            if item["movie"].movie_id == 1
+        )
+        self.assertEqual((row["rating"], row["source"]), (2, "本站"))
+
+    def test_long_history_is_paginated(self):
+        for mid in range(10, 10 + PROFILE_PAGE_SIZE + 5):
+            self.rate(1, self.make_movie(mid, "Extra %d" % mid), 5, timestamp=10000 + mid)
+        response = self.client.get(self.profile_url(), {"user": 1})
+        self.assertEqual(response.context["page"].paginator.num_pages, 2)
+        self.assertEqual(len(response.context["page"].object_list), PROFILE_PAGE_SIZE)
+        response = self.client.get(self.profile_url(), {"user": 1, "page": 2})
+        self.assertEqual(len(response.context["page"].object_list), 8)
+
+    def test_unknown_user_returns_404(self):
+        response = self.client.get(self.profile_url(), {"user": 9999})
+        self.assertEqual(response.status_code, 404)
+
+
+class SearchEmptyStateTests(MovieDataMixin, TestCase):
+    """搜索无结果时页面要说明查了什么，并给出下一步动作。"""
+
+    def setUp(self):
+        recommender.invalidate()
+        self.make_movie(1, "Alpha Drama", rating_count=100, genres=["Drama"])
+
+    def test_empty_state_names_the_keyword(self):
+        response = self.client.get(reverse("movies:list"), {"q": "Zzz"})
+        self.assertContains(response, "没有找到与「Zzz」匹配的电影")
+        self.assertContains(response, "清除筛选")
+
+    def test_table_is_replaced_by_empty_state(self):
+        response = self.client.get(reverse("movies:list"), {"q": "Zzz"})
+        self.assertNotContains(response, "评分人数")
