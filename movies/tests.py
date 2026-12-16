@@ -12,6 +12,9 @@ models 建表，因此这里不依赖 ml-1m，所有数据都在 setUp 里现造
 调用 invalidate()。
 """
 
+from io import StringIO
+
+from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
 
@@ -458,3 +461,30 @@ class SearchEmptyStateTests(MovieDataMixin, TestCase):
     def test_table_is_replaced_by_empty_state(self):
         response = self.client.get(reverse("movies:list"), {"q": "Zzz"})
         self.assertNotContains(response, "评分人数")
+
+
+class WarmupCommandTests(MovieDataMixin, TestCase):
+    """warmup 命令：预热后模型可直接用，空库不能假装成功。"""
+
+    def setUp(self):
+        recommender.invalidate()
+
+    def tearDown(self):
+        recommender.invalidate()
+
+    def test_builds_model_and_reports_matrix_size(self):
+        self.make_movie(1, "Movie 1")
+        self.make_movie(2, "Movie 2")
+        self.rate(1, Movie.objects.get(movie_id=1), 5)
+        self.rate(1, Movie.objects.get(movie_id=2), 4)
+
+        out = StringIO()
+        call_command("warmup", stdout=out)
+        self.assertIn("预热完成", out.getvalue())
+        self.assertIn("2 x 2", out.getvalue())
+        self.assertIsNotNone(recommender.get_model().sim)
+
+    def test_empty_table_is_reported_not_silently_warmed(self):
+        out = StringIO()
+        call_command("warmup", stdout=out)
+        self.assertIn("跳过预热", out.getvalue())

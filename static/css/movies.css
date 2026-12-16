@@ -1195,6 +1195,56 @@ a {
     width: 96px;
 }
 
+/* ---------------- 加载态 ---------------- */
+
+/* 页面在等响应（读库、建模型）时没有任何可更新内容，这条顶栏进度条就是
+   唯一的"还在处理"信号。0%→45% 快速抬头，之后缓慢爬向 92% 且永不到头，
+   因为真实的完成时刻由浏览器换页决定，画到 100% 反而会骗人。 */
+@keyframes load-grow {
+    0% { transform: scaleX(0); }
+    14% { transform: scaleX(.45); }
+    100% { transform: scaleX(.92); }
+}
+
+.load-bar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 70;
+    width: 100%;
+    height: 2px;
+    background: var(--accent);
+    transform: scaleX(0);
+    transform-origin: left center;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.load-bar.is-active {
+    opacity: 1;
+    animation: load-grow 2.4s cubic-bezier(.15, .7, .25, 1) forwards;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+
+/* 提交后按钮锁住，避免网络慢时被连点两次；转圈沿用 .btn 的 gap 布局 */
+.btn.is-loading {
+    opacity: .7;
+    cursor: progress;
+}
+
+.btn.is-loading::after {
+    content: "";
+    width: 10px;
+    height: 10px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin .7s linear infinite;
+}
+
 /* ---------------- 响应式 ---------------- */
 
 @media (max-width: 1000px) {
@@ -1257,5 +1307,18 @@ a {
 
     .nav-search {
         flex: 1 1 120px;
+    }
+}
+
+/* 关掉动效的用户仍然需要"正在加载"的提示，所以进度条改成静态满格 */
+@media (prefers-reduced-motion: reduce) {
+    .load-bar.is-active {
+        animation: none;
+        transform: scaleX(1);
+    }
+
+    .btn.is-loading::after {
+        animation: none;
+        border-right-color: currentColor;
     }
 }

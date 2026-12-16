@@ -12,6 +12,21 @@ SECRET_KEY = os.environ.get(
 
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
 
+# ItemCF 模型只读、线程安全，建一次就能全进程复用。首次请求要读 100 万条评分
+# 再建相似度矩阵（findings.md 实测约 2 s），开启预热后进程启动即在后台线程里
+# 建好，第一个访问者不必等。start.sh 默认开启；测试与其它管理命令不设它。
+RECOMMENDER_PREWARM = os.environ.get("MOVIES_PREWARM", "0") == "1"
+
+# 预热跑在后台线程里，没有 handler 就等于什么都没发生——日志会落到 Python
+# 的 lastResort 兜底（只输出 WARNING 以上），所以单独给推荐器配一个控制台
+# 输出。不接管 Django 自己的日志配置。
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "loggers": {"movies.recommender": {"handlers": ["console"], "level": "INFO"}},
+}
+
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 
 INSTALLED_APPS = [

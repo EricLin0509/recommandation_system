@@ -4,14 +4,70 @@ from django.shortcuts import get_object_or_404, redirect, render
 from books.forms import AuthorForm
 from books.models import Author
 
+# 作者表的邮箱域名药丸最多铺 8 个，再多一行就塞不下了
+AUTHOR_PILL_LIMIT = 8
+
 
 def base_html(request):
     return render(request, "base.html")
 
 
+def _email_domain(email):
+    """@ 之后的部分，小写；没有 @ 时返回空串。
+
+    不用 `email__endswith="@" + domain` 走数据库，是因为那样 "a@sub.163.com"
+    也会被 "163.com" 命中；Author 表只有几十行，取回来在 Python 里切开更准。
+    """
+    at = email.rfind("@")
+    return email[at + 1 :].lower() if at >= 0 else ""
+
+
 def authors(request):
-    all_authors = Author.objects.all()
-    return render(request, "author.html", {"all_authors": all_authors})
+    """作者列表：统计区 + 搜索 + 邮箱域名筛选 + 空状态。
+
+    Author 只有姓名和邮箱两个字段，能讲的统计就是"多少位作者、邮箱散落在
+    几个域名"；域名顺带充当筛选维度，和电影列表的类别药丸是同一套交互。
+    统计口径始终基于全表，所以筛选之后统计条不会跟着变小，用户能看出自己
+    从多少位里筛出了多少位。
+    """
+    raw_keyword = request.GET.get("q", "").strip()
+    keyword = raw_keyword.lower()
+    domain = request.GET.get("domain", "").strip().lower()
+
+    all_authors = list(Author.objects.order_by("id"))
+
+    domain_counts = {}
+    for author in all_authors:
+        key = _email_domain(author.email)
+        domain_counts[key] = domain_counts.get(key, 0) + 1
+
+    rows = all_authors
+    if keyword:
+        rows = [
+            author
+            for author in rows
+            if keyword in author.name.lower() or keyword in author.email.lower()
+        ]
+    if domain:
+        rows = [author for author in rows if _email_domain(author.email) == domain]
+
+    top_domains = sorted(domain_counts.items(), key=lambda item: (-item[1], item[0]))
+
+    context = {
+        "authors": rows,
+        "total": len(rows),
+        "author_total": len(all_authors),
+        "domain_total": len(domain_counts),
+        "top_domain": top_domains[0] if top_domains else None,
+        "domains": [
+            {"name": name, "count": count}
+            for name, count in top_domains[:AUTHOR_PILL_LIMIT]
+            if name
+        ],
+        "keyword": raw_keyword,
+        "domain": domain,
+    }
+    return render(request, "author.html", context)
 
 
 def author_detail(request, pk):

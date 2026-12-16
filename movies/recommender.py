@@ -11,6 +11,7 @@ do not belong in C:
 
 import logging
 import threading
+import time
 from collections import namedtuple
 
 import numpy as np
@@ -55,6 +56,11 @@ Model = namedtuple("Model", "sim row_ptr col_idx data_list")
 
 _lock = threading.Lock()
 _model = None
+
+# Guards the whole build, not just the assignment. A request that arrives while
+# the startup warm-up is still running waits here and then reuses that model,
+# instead of reading the million-row rating table a second time.
+_build_lock = threading.Lock()
 
 
 def _load_triples(n_items):
@@ -202,10 +208,60 @@ def build_model():
 
 
 def get_model():
-    """Return the cached model, building it on the first call."""
+    """Return the cached model, building it on the first call.
+
+    The outer lock is single-flight: whoever gets there first builds, everyone
+    else waits for that same build. Without it the startup warm-up thread and
+    the first request would both read the rating table, doubling the exact cost
+    the warm-up exists to hide.
+    """
     if _model is not None:
         return _model
-    return build_model()
+    with _build_lock:
+        if _model is not None:
+            return _model
+        return build_model()
+
+
+def warmup():
+    """Build the model now and report (elapsed seconds, matrix dimension).
+
+    The dimension is `len(row_ptr) - 1` because row_ptr carries one offset per
+    item plus the sentinel; it is what the `warmup` command prints.
+    """
+    started = time.perf_counter()
+    model = get_model()
+    return time.perf_counter() - started, len(model.row_ptr) - 1
+
+
+def warmup_async():
+    """Warm the model up on a background thread so process start stays instant.
+
+    A daemon thread is the right lifetime here: if the process exits mid-build
+    there is nobody left to serve, and the next process warms again anyway.
+    """
+    thread = threading.Thread(target=_warmup, name="itemcf-warmup", daemon=True)
+    thread.start()
+    return thread
+
+
+def _warmup():
+    """Build once at startup; a failure is logged, not fatal.
+
+    A database hiccup at boot must not stop the server from coming up — the
+    first request retries the build, and that request is the one that will
+    surface the error to someone who can act on it.
+    """
+    try:
+        elapsed, n_items = warmup()
+    except Exception:
+        logger.exception("ItemCF 预热失败，退回首个请求时构建")
+        return
+    logger.info(
+        "ItemCF 预热完成：%d 部电影的相似度矩阵，耗时 %.0f ms",
+        n_items,
+        elapsed * 1000,
+    )
 
 
 def invalidate():

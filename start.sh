@@ -137,6 +137,10 @@ fi
 # ---------- 4. 启动服务 ----------
 echo ""
 echo "==> 启动开发服务器 http://$HOST:$PORT/"
-echo "==> 首次访问会构建 ItemCF 模型（约 0.4 s），之后走进程内缓存"
+echo "==> 模型在服务进程启动时后台预热，首个请求不必等 2 s"
 echo ""
+
+# 交给 runserver 进程自己的 ready() 去预热：另起一个进程跑 warmup 命令只会
+# 暖到那个随后就退出的进程，对真正的服务进程没有任何帮助。
+export MOVIES_PREWARM=1
 exec "$PY" manage.py runserver "$HOST:$PORT"

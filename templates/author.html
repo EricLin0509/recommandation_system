@@ -3,6 +3,66 @@
 {% block title %}作者列表{% endblock %}
 
 {% block content %}
+<div class="stat-bar">
+    <span>作者 <strong>{{ author_total }}</strong> 位</span>
+    <i></i>
+    <span>邮箱域名 <strong>{{ domain_total }}</strong> 种</span>
+    {% if top_domain %}
+    <i></i>
+    <span>最常见 <strong>{{ top_domain.0 }}</strong>（{{ top_domain.1 }} 位）</span>
+    {% endif %}
+</div>
+
+<div class="list-head">
+    <h1>作者列表</h1>
+    <span class="list-count">共 {{ total }} 位</span>
+</div>
+
+<form class="filter-bar" method="get" action="{% url 'authors' %}">
+    <label class="filter-search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+        </svg>
+        <input type="text" name="q" value="{{ keyword }}" placeholder="按姓名或邮箱搜索">
+    </label>
+    {% if domain %}<input type="hidden" name="domain" value="{{ domain }}">{% endif %}
+    <button type="submit" class="btn btn-primary btn-pill">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+        </svg>
+        搜索
+    </button>
+</form>
+
+{% if domain_total > 1 %}
+<div class="genre-pills">
+    <a class="genre-pill {% if not domain %}is-active{% endif %}" href="{% querystring domain=None %}">全部</a>
+    {% for item in domains %}
+    <a class="genre-pill {% if domain == item.name %}is-active{% endif %}"
+       href="{% querystring domain=item.name %}">{{ item.name }} · {{ item.count }}</a>
+    {% endfor %}
+</div>
+{% endif %}
+
+{% if author_total == 0 %}
+<div class="empty">
+    <p class="empty-title">还没有作者数据</p>
+    <p class="empty-hint">在后台管理里添加作者之后，这里会显示统计与筛选</p>
+    <a class="btn" href="/admin/books/author/add/">去添加</a>
+</div>
+{% elif total == 0 %}
+<div class="empty">
+    <p class="empty-title">
+        {% if keyword %}没有找到与「{{ keyword }}」匹配的作者{% else %}没有符合条件的作者{% endif %}
+    </p>
+    <p class="empty-hint">换个关键词再试，或者清除筛选后浏览全部作者</p>
+    <a class="btn" href="{% url 'authors' %}">清除筛选</a>
+</div>
+{% else %}
 <div class="table-card">
 <table class="data-table">
     <tr>
@@ -11,7 +71,7 @@
         <th>邮箱</th>
         <th>操作</th>
     </tr>
-    {% for i in all_authors %}
+    {% for i in authors %}
     <tr>
         <td>{{ i.id }}</td>
         <td>{{ i.name }}</td>
@@ -22,11 +82,8 @@
             <a href="{% url 'author_detail' i.pk %}">查看详情</a>
         </td>
     </tr>
-    {% empty %}
-    <tr>
-        <td colspan="4">暂无作者数据</td>
-    </tr>
     {% endfor %}
 </table>
 </div>
+{% endif %}
 {% endblock content %}
